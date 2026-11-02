@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## What this is
 
-MyWhisper (brand: **Matan Digital**) is a Windows, SuperWhisper-style local Hebrew dictation tool. The user presses a global hotkey anywhere, speaks Hebrew, and the speech is transcribed **locally on the GPU** via `faster-whisper` (with punctuation) and auto-pasted into the focused text field. No internet, no API costs. The README is in Hebrew and is the primary user-facing doc; `docs/index.html` is the GitHub Pages landing page.
+MyWhisper (brand: **Matan Digital**) is a local Hebrew dictation tool with a stable Windows distribution and a separate Apple Silicon Mac beta. The user presses a global hotkey, speaks Hebrew, and the speech is transcribed locally (`faster-whisper` on Windows, GPU with CPU fallback) and auto-pasted into the guarded destination. Local dictation is free and works offline after the initial model download. Optional cloud writing sends only the recognized text, requires internet and an eligible ChatGPT account, and uses its plan quota without paid API fallback. The README is in Hebrew and is the primary user-facing doc; `docs/index.html` is the GitHub Pages landing page.
 
 ## Commands
 
@@ -22,7 +22,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 # Run the app
 .\.venv\Scripts\python app\main.py
 
-# Run silently to tray (no console window)
+# Run without a console window (manual launch opens the main window)
 wscript scripts\run_mywishper.vbs
 
 # Install/remove Windows autostart (creates MyWhisper.lnk in Startup folder)
@@ -64,7 +64,7 @@ UI is **PySide6 (Qt)** — chosen over Tkinter because Tk 8.6 has no real bidi/R
 - `app/theme.py` — design system: `LIGHT`/`DARK` palettes (token dicts), `build_qss(palette)` (one app-wide stylesheet), `pick_font()`, plus the `FS` type scale and `SP`/`RADIUS` spacing tokens. Active theme persisted in config `theme`. **Prefer a named QSS role over an inline stylesheet**: `build_qss` defines `#hint`, `#fieldlabel`, `#cardtext`, `#statusok`, `#toast`, `#morebtn`, and a widget opts in with `setObjectName(...)`. To swap a role at runtime use `ui._set_role()` — it clears any inline sheet first, because an inline rule outranks the global one and would freeze the widget on its old look.
 - `app/icons.py` — color-aware line icons drawn with QPainter (`icon(name, color, size)`); no extra deps.
 - `app/widgets.py` — reusable `FramelessWindow` (rounded + drop shadow + native edge-resize via `startSystemResize`/`startSystemMove`), `TitleBar` (branded, draggable, theme toggle + min/close), `NavRail` (side nav, emits `selected`, `set_tooltips()`), `ToggleSwitch`, `Card`. `ToggleSwitch` overrides `hitButton()`: it paints its own 46×26 track and carries no label, and QCheckBox's default hit area is only the indicator — so without the override ~84% of the visible switch silently ignored clicks. Any custom-painted QCheckBox here needs the same treatment.
-- `app/ui.py` (shell and dialogs; pages are split into `app/ui_pages/`) — `MainWindow(FramelessWindow)` = title bar + nav rail + `QStackedWidget` of three pages: **היסטוריה** (search + per-card copy/delete), **מילון** (learned corrections + the English glossary), **הגדרות** (engine status, theme, mic picker + live test, sounds, hotkey capture via `HotkeyEdit`, clipboard history, updates). `AppUI(QObject)` is the controller — a **pure callback shell**: `main.py` injects every backend function (`english_terms=`, `model_status`, `clear_clips`, …) and each defaults to a no-op lambda, so `ui.py` never imports the transcription stack. History cards are rich-text `QLabel` with `dir="rtl"`; each Hebrew word is an `<a href="idx:tok">` link (`on_word_clicked` → `CorrectionDialog`), unknown words styled red. `Overlay` (`app/overlay.py`, re-exported by `ui.py`) is the frameless recording HUD anchored to the cursor monitor per recording; `ChangelogDialog` shows "what's new"; `Toast` is the non-blocking bottom-of-window message used for undo-after-delete.
+- `app/ui.py` (shell and dialogs; pages are split into `app/ui_pages/`) — `MainWindow(FramelessWindow)` = title bar + nav rail + `QStackedWidget` of three pages: **תמלולים** (search + per-card copy/delete), **מילון** (learned corrections + the English glossary), **הגדרות** (recording shortcut and microphone first, with optional sections below). `AppUI(QObject)` is the controller — a **pure callback shell**: `main.py` injects every backend function (`english_terms=`, `model_status`, `clear_clips`, …) and each defaults to a no-op lambda, so `ui.py` never imports the transcription stack. History cards are rich-text `QLabel` with `dir="rtl"`; each Hebrew word is an `<a href="idx:tok">` link (`on_word_clicked` → `CorrectionDialog`), unknown words styled red. `Overlay` (`app/overlay.py`, re-exported by `ui.py`) is the frameless recording HUD anchored to the cursor monitor per recording; `ChangelogDialog` shows "what's new"; `Toast` is the non-blocking bottom-of-window message used for undo-after-delete.
 
   Performance notes for the history page, all learned by measurement — Qt re-lays out the whole scroll area on **every** insert, so cost tracks cards-on-screen, not history size (100 cards ≈ 490 ms per rebuild, 25 ≈ 150 ms):
   - `HISTORY_PAGE` (25) plus a "הצג עוד" footer; `_page_limit` grows a page at a time and resets on a new query.
@@ -79,6 +79,16 @@ UI is **PySide6 (Qt)** — chosen over Tkinter because Tk 8.6 has no real bidi/R
 The tray (`tray.py`) is a native `QSystemTrayIcon`. Sounds (`sounds.py`, generated by `make_sounds.py`) live in `app/assets/`. The main window opens on launch and is forced to the foreground (`SetForegroundWindow`) since a wscript-launched process can't normally grab focus.
 
 Launch detail: `scripts/run_mywishper.vbs` starts the **base** interpreter directly with `__PYVENV_LAUNCHER__` set to the venv python, so the app runs as a *single* process (a venv launcher would spawn a second) while keeping the venv's `sys.prefix`/site-packages (so CUDA + wordfreq still resolve).
+
+## Settings page (1.16.3)
+
+`app/ui_pages/settings_page.py` owns the compact page. Keep the recording shortcut and microphone test visible without scrolling at both 900×680 and the 720×560 minimum. Shortcut capture/presets appear only after “שינוי קיצור”; `HotkeyEdit.accept_combo()` updates the accepted value only after a successful backend rebind. Esc cancels capture without closing the window; a rejected shortcut keeps the previous value.
+
+`SettingsSection` provides full-width, keyboard-operable disclosure headers with an accessible name, open/closed description and visible focus. The four optional sections are “מראה וצלילים”, “תמלולים והעתקות”, “עריכת טקסט עם ChatGPT” (supported platforms only), and “עזרה ועדכונים”. Opening a section changes presentation only, never saved settings or cloud consent. Sound customization, account options and technical details are nested disclosures. Preserve open sections, focus and scroll on theme changes.
+
+The microphone meter and speaking hint appear only during a test. Refresh device choices on entry; retain a disconnected selection and its warning rather than silently selecting another device. Stop testing when leaving settings. Keep the main dictation status concise; model/device details belong under help. Status errors link to technical help on Windows or Mac setup/permissions. Reopening settings from the tray resumes its status polling.
+
+The main-window cloud setup button uses `_open_cloud_setup()` to open the relevant section and focus the next action. Distinguish login, eligibility, model selection and explicit activation; connection alone must leave cloud editing off. Regressions live in `tests/test_ui_pages.py` and `tests/test_cloud_modes.py`; use synthetic callbacks/data for screenshots (`app/make_screens.py`), never personal history or account details.
 
 ## Self-improving correction layer (`app/corrections.py`)
 
@@ -98,7 +108,7 @@ Verify ID-token RSA signature/JWKS, issuer/audience/expiry/nonce and granted dir
 
 Use the persistent HTTP pool, one text-only Responses request with `store=false`, `stream=true`, no tools/history/retries. Only `response.completed` and completed assistant text qualify for delivery; timeout, partial/late/error results fall back to the corrected local text. Never log dictated text, tokens or hinted authorization URLs. Quota/terminal permission errors stop further edit requests and remain on the local path; never switch to paid API billing.
 
-`tests/test_chatgpt.py` covers these contracts without live accounts. `scripts/benchmark_chatgpt.py` measures 20 synthetic texts only after the user explicitly enables the feature; real latency/quality cannot be claimed from mocks. `scripts/check_dictation_delivery.py` checks native Windows paste and foreground guarding without personal data; close the normal app first to prevent its watcher recording the test.
+`tests/test_chatgpt.py` covers these contracts without live accounts. `scripts/benchmark_chatgpt.py` supports named synthetic cases (`--case`, repeatable), model comparisons and `--rounds`. It requires cloud mode already enabled or explicit `--allow-plan-use` authorization and acquires the app's single-instance lock; close the normal app first to avoid concurrent refresh-token rotation. Never run live account benchmarks merely to validate documentation. Real latency/quality cannot be claimed from mocks. `scripts/check_dictation_delivery.py` checks native Windows paste and foreground guarding without personal data; close the normal app first to prevent its watcher recording the test.
 
 ## Clipboard history (`clips.py`, `clipwatch.py`, `clipui.py`)
 
@@ -109,18 +119,19 @@ A unified picker: `clips.py` records copied text/images and final logical dictat
   2. **Our own writes.** `paste_text()` sets the clipboard and then restores it, so `main._worker` calls `clipwatch.suppress()` around it; the logical dictation is already explicitly stored, so capturing display text or clipboard restoration would add echoes. `_use_clip` suppresses too. Suppression is time-boxed, not a counter, because a missed signal would otherwise disable capture forever.
   3. **Anything while paused** — `set_paused()` is user-facing (Settings) and persists via `clipboard_paused`.
 - **`clips.py`** is the store (`clips.json` + `clip_images/`). Text is deliberately **uncapped in count** — a long searchable history is the point — but a single entry over `MAX_TEXT_CHARS` (100k) is skipped so one copied log file can't bloat every load, and re-copying an existing string moves it to the top instead of duplicating. Images *are* capped (`MAX_IMAGES`, excluding pinned favourites; identical PNGs are deduplicated by SHA-256), and eviction deletes the PNG. `delete()` returns `(entry, index)` for undo, mirroring `history.py`.
-- **`clipui.ClipPicker`** is a draggable/resizable `FramelessWindow` with native window controls and `QSizeGrip`. A `QSplitter` separates the uniform-height `QListWidget` rows from full `QPlainTextEdit` text or a fit/zoom image preview. Escape closes it; bulk deletion requires explicit Hebrew confirmation. It centres on the screen under the cursor (not the primary one) and force-calls `SetForegroundWindow`, since a popup raised from a global hotkey has no foreground rights on Windows.
+- **`clipui.ClipPicker`** is a draggable/resizable `FramelessWindow` with native window controls and `QSizeGrip`. A `QSplitter` separates content-only rows (three text lines or larger aspect-preserving image previews, with different row heights) from full text/image previews. Fit, zoom, 100% and expanded preview are available; Esc first leaves expanded preview, then closes the picker. Bulk deletion requires explicit Hebrew confirmation. The shortcut hides the picker only when `is_foreground()` is true; a covered/minimized picker returns with `show_for(..., preserve=True)` to retain search, selection and scroll. `platform_support.py` owns pointer-sized Windows activation calls; verify foreground ownership and use bounded retry/taskbar notification on denial, never force always-on-top. Keep geometry within the cursor monitor's available area and secondary actions compact on short windows. Regressions: `test_clipui`, `test_clip_foreground`.
 
 ## Config (`config.json`, defaults in `config.py`)
 
-Runtime source of truth is `config.json` (gitignored, per-user; created from the tracked `app/config.example.json` by `setup.ps1`); `config.py` merges it over `DEFAULTS` (so missing keys are fine). **Add a new key in all three places**: `DEFAULTS`, `config.example.json`, and the README key table. The default hotkey is `ctrl+space` everywhere.
+Runtime source of truth is `config.json` (gitignored, per-user; created from the tracked `app/config.example.json` by `setup.ps1` on Windows); `config.py` merges it over platform-adjusted `DEFAULTS` (so missing keys are fine). **Add a new key in all three places**: `DEFAULTS`, `config.example.json`, and the README key table; also update `app/config.macos.example.json` when applicable. The Windows default recording hotkey is `ctrl+space`; Mac overrides are described below.
 
 Keys by group:
-- *Transcription*: `model` (default `ivrit-ai/whisper-large-v3-ct2`; `ivrit-ai/whisper-large-v3-turbo-ct2` is the faster alternative; preserve explicit existing selections), `language`=`he`, `device`, `compute_type`, `beam_size`, `beam_size_cpu`, `cpu_threads`, `vad_filter`, `initial_prompt`, `glossary_prompt`.
+- *Transcription*: `backend` (`faster-whisper` on Windows, `mlx` on Mac), `model` (Windows default `ivrit-ai/whisper-large-v3-ct2`; `ivrit-ai/whisper-large-v3-turbo-ct2` is the faster alternative; preserve explicit existing selections), `language`=`he`, `device`, `compute_type`, `beam_size`, `beam_size_cpu`, `cpu_threads`, `vad_filter`, `initial_prompt`, `glossary_prompt`.
 - *Capture / paste*: `hotkey`, `input_device`, `max_record_seconds` (Esc cancels a recording; the cap auto-stops a forgotten one), `restore_clipboard`, `clipboard_restore_delay`.
 - *Resources*: `idle_release_minutes`, `release_on_fullscreen` (both drive `_resource_poll`'s model unload).
 - *Clipboard history*: `clipboard_history` (master switch — when off, no watcher and no second hotkey are created at all), `clipboard_hotkey`, `clipboard_paused` (external copies only), `unified_history_imported` (one-time legacy import marker).
 - *UI*: `theme`, `sounds`, `sound_volume`, `highlight_unknown`, `bidi_isolate`.
+- *Updates*: `restart_after_update` (default true; separate from Windows login startup).
 - *ChatGPT*: `chatgpt_enabled` (strict boolean, default false), `chatgpt_model` (account-catalog slug, default empty), `chatgpt_browser` (system or an explicitly selected installed external browser, e.g. chrome). Never store credentials in config.
 
 ## Explicit support reports and download metrics
@@ -156,6 +167,8 @@ Run `scripts/sync_release.py` to regenerate release information in README and do
 
 `main._check_update` polls stable GitHub releases. `app/updater.py` validates the release tag/version, refuses dirty checkouts, backs up code and the environment, installs the exact tag and restores on failure. There is no hard reset. The Windows settings page downloads the tag and backs up the environment with byte progress before shutdown. The hidden host for `scripts/update_window.ps1` displays a native progress window before acknowledging handoff. Its base Python worker verifies the prepared backup and checkout under the update locks; keep console children hidden and release both locks before relaunch. `scripts/update.ps1` remains a legacy command-line entry point. `scripts/install.ps1` installs the latest published stable tag in `%USERPROFILE%\MyWhisper`; `scripts/MyWhisper-Setup.cmd` is the downloadable wrapper. Automatic login startup is opt-in via `scripts/install_autostart.ps1` and forwards `--startup` through the VBS launcher, keeping the main window hidden. Manual launch opens the main window.
 
+Update lifecycle: explicit quit sets `MainWindow._force_close` before quitting Qt; X still hides to tray. The Windows updater relaunches after a successful update or successful rollback unless `restart_after_update` is exactly boolean false or `--no-restart` is given. Preserve the existing Startup shortcut and `StartupApproved` state during updates; never re-enable a deliberately disabled login entry. See `tests/test_updater.py`, `tests/test_startup.py` and `scripts/check_quit_lifecycle.py`.
+
 ## GPU / environment notes
 
 - GPU inference needs the NVIDIA CUDA runtime DLLs from the pip packages `nvidia-cuda-runtime-cu12`, `nvidia-cublas-cu12`, `nvidia-cudnn-cu12` (installed by `scripts/setup.ps1` only when an NVIDIA card is detected). Without them, `faster-whisper` falls back to (slow) CPU.
@@ -185,3 +198,17 @@ and gently cleans speech with no explicit instructions. It has no tools or exter
 The manual history scanner retains its separate data-only prompt and 45-second deadline.
 The benchmark requires the app closed so only one process rotates refresh tokens. Its explicit
 `--allow-plan-use` flag opts in to synthetic evaluation only and never changes the saved mode.
+
+## Spoken writing instructions (1.16.4–1.16.5)
+
+`text_editor.INSTRUCTION` combines all explicit writing requirements in the current recording, including instructions at the end. Self-correction replaces only the conflicting requirement; quoted instructions remain content. Requests do not carry over to later recordings. Add actual emoji only when requested, sparingly where meaningful; “throughout the text” does not mean every line unless explicitly requested. Preserve words, facts and negation alongside emoji.
+
+An explicit WhatsApp drafting request returns only the ready-to-paste message, with short paragraphs and blank lines. Use WhatsApp syntax as needed: `*bold*`, `_italic_`, `~strikethrough~`, `> ` quotes, `- ` bullets or numbered lists. Avoid doubled Markdown delimiters, headings, HTML, Markdown links and code fences; preserve literal URLs. Do not invent quotes or cancelled facts. Explicit plain-text requests override formatting; merely mentioning WhatsApp is not a formatting request. These are model instructions, not a deterministic Markdown converter. Preserve completed response text through delivery rather than adding a regex rewrite layer.
+
+Use `tests/test_chatgpt.py` for transport/prompt regressions and `docs/writing-instructions-validation.md` for synthetic model cases and measured limitations. Mock tests do not establish model compliance, actual WhatsApp rendering, microphone recognition or native paste success.
+
+## Mac beta boundaries
+
+`app/platform_support.py` owns platform capabilities, writable paths and default overrides. Mac uses `mlx`/Metal with `mlx-community/ivrit-ai-whisper-large-v3-mlx`, recording shortcut `ctrl+alt+space` and clipboard shortcut `ctrl+alt+v`. User data lives in `~/Library/Application Support/MatanDigital/MyWhisper`, logs in `~/Library/Logs/MatanDigital/MyWhisper`; never write into the app bundle. `CLOUD_SUPPORTED` is false on Mac: do not expose ChatGPT setup there.
+
+Keep microphone/accessibility permissions and the verified model download reachable through `macos_setup.py`. Mac beta targets Apple Silicon, macOS 15+ and 16GB+ RAM; use `docs/macos-beta.md`, `tests/test_macos_contracts.py`, `tests/test_macos_native.py` and `scripts/test_macos.py`. Follow the separate prerelease/DMG workflow in `RELEASING.md`; Mac prereleases must not replace Windows latest. CI/build success is not evidence of real microphone, permissions or Metal performance.
