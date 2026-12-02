@@ -79,3 +79,17 @@ were not revalidated for this prompt-only change. No WhatsApp messages were sent
 ```powershell
 .\.venv\Scripts\python scripts/benchmark_chatgpt.py --output output/whatsapp-check.json --case wa-styles --case wa-paragraphs --case wa-emoji --case wa-plain --case wa-mentioned --case wa-list-link --rounds 2
 ```
+
+## Dictated questions — 1.16.6
+
+On 2026-12-02 the selected cloud model, `gpt-5.6-luna`, completed two rounds of
+six synthetic text cases. All 12 outputs passed the fixture checks and were read
+for meaning. The model kept an unpunctuated factual question and a direct
+arithmetic request as questions. It retained the speaker's tentative answer about
+meeting on Sunday and the detail that no time had been set. It translated a
+question when asked and preserved the recipient question and plain WhatsApp draft.
+These checks exercised the cloud text editor. They did not use a microphone.
+
+```powershell
+.\.venv\Scripts\python scripts/benchmark_chatgpt.py --output output/questions-check.json --case factual-question --case request-for-answer --case dictated-answer --case translate-question --case recipient-question --case wa-plain --rounds 2
+```

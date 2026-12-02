@@ -17,7 +17,7 @@
 ### 🌐 [דף הבית ← matanch2020.github.io/MyWhisper](https://matanch2020.github.io/MyWhisper/) · ⬇️ [הורדת מתקין](https://github.com/MatanCH2020/MyWhisper/releases/latest/download/MyWhisper-Setup.cmd)
 
 <!-- release-version:start -->
-**גרסה נוכחית: [v1.16.5](https://github.com/MatanCH2020/MyWhisper/releases/tag/v1.16.5)** · [היסטוריית העדכונים](CHANGELOG.md)
+**גרסה נוכחית: [v1.16.6](https://github.com/MatanCH2020/MyWhisper/releases/tag/v1.16.6)** · [היסטוריית העדכונים](CHANGELOG.md)
 <!-- release-version:end -->
 
 <br>
@@ -179,6 +179,8 @@ irm https://raw.githubusercontent.com/MatanCH2020/MyWhisper/main/scripts/uninsta
   אפשר לומר הוראות בתחילת הדיבור, באמצעו או בסופו. לדוגמה: „תנסח מייל מקצועי לדני.
   המחיר עלה מ־500 ל־600 שקלים בגלל חומרי הגלם. אני זמין לשאלות.” התוצאה היא מייל מוכן,
   בלי הוראות הניסוח. אם אין הוראות, מבוצע שיפור ניסוח עדין בלבד תוך שמירת התוכן והטון.
+  למשל, „אממ כמה ימים יש בשבוע” הופך ל„כמה ימים יש בשבוע?”. אם הכתבתם גם תשובה,
+  היא חלק מהטקסט. אפשר גם לבקש במפורש לנסח מחדש או לתרגם את השאלה.
 
   אפשר לשלב כמה בקשות באותה הקלטה, למשל „תנסח הודעת וואטסאפ קלילה.
   תודה על העזרה. ניפגש ביום ראשון. תדגיש את יום ראשון ותשלב אימוג׳ים במידה.”
