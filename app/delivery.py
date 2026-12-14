@@ -3,6 +3,10 @@ import ctypes
 import threading
 
 
+# Explicit abort reason distinct from a destination change (False).
+CLIPBOARD_CHANGED = object()
+
+
 def foreground_window():
     try:
         user = ctypes.WinDLL("user32")

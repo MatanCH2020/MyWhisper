@@ -402,10 +402,20 @@ QListWidget::item:hover {{ background:{p['hover']}; }}
         self._search_action.setIcon(icons.icon("search", palette['text_muted'], 16))
         self.update()
 
-    def show_for(self, entries, preserve=False):
-        if preserve:
+    def show_for(self, entries, preserve=False, *, newest=False):
+        if newest:
+            # An explicit hotkey reopen starts a new selection, even if the
+            # window was merely covered. List order is the clipboard store's
+            # recency order, not the favorites-first search ranking.
+            self._recent_first = True
+            self._entries = list(entries or [])
+            self._by_id = {e.get('id'): e for e in self._entries}
+            self._expand_btn.setChecked(False)
+            self._set_filter("all", reset_selection=True)
+        elif preserve:
             self.refresh_entries(entries)
         else:
+            self._recent_first = False
             self._entries = list(entries or [])
             self._by_id = {e.get('id'): e for e in self._entries}
             self._limit = PAGE_SIZE
@@ -440,6 +450,8 @@ QListWidget::item:hover {{ background:{p['hover']}; }}
         self._force_foreground()
         self.search.setFocus()
         self.refresh_capture_status()
+        if newest:
+            self.list.scrollToTop()
 
     def _fit_screen(self, screen):
         if screen is None or self.isMaximized() or self.isMinimized():
@@ -517,7 +529,7 @@ QListWidget::item:hover {{ background:{p['hover']}; }}
         self._entries = list(entries or [])
         self._by_id = {e.get('id'): e for e in self._entries}
         self._filter_timer.stop()
-        matches = clips.search(self.search.text(), self._entries, self._kind)
+        matches = self._matching_entries(self.search.text())
         position = next((i for i, entry in enumerate(matches) if entry['id'] == selected), 0)
         self._limit = max(self._limit, (position // PAGE_SIZE + 1) * PAGE_SIZE)
         self._apply_filter()
@@ -569,7 +581,7 @@ QListWidget::item:hover {{ background:{p['hover']}; }}
         self._limit = PAGE_SIZE
         self._filter_timer.start(SEARCH_DEBOUNCE_MS)
 
-    def _set_filter(self, kind):
+    def _set_filter(self, kind, *, reset_selection=False):
         self._kind = kind
         self._filter_buttons[kind].setChecked(True)
         self._limit = PAGE_SIZE
@@ -579,7 +591,7 @@ QListWidget::item:hover {{ background:{p['hover']}; }}
         self._gallery_btn.blockSignals(True)
         self._gallery_btn.setChecked(kind == "image")
         self._gallery_btn.blockSignals(False)
-        self._apply_filter()
+        self._apply_filter(reset_selection=reset_selection)
 
     def _show_more(self):
         self._limit += PAGE_SIZE
@@ -597,10 +609,14 @@ QListWidget::item:hover {{ background:{p['hover']}; }}
         self._on_pause(not self._is_paused())
         self.refresh_capture_status()
 
-    def _apply_filter(self, *_):
-        query = self.search.text()
-        selected = self._current_id()
-        matches = clips.search(query, self._entries, self._kind)
+    def _matching_entries(self, query):
+        if getattr(self, "_recent_first", False) and self._kind == "all" and not query.strip():
+            return self._entries
+        return clips.search(query, self._entries, self._kind)
+
+    def _apply_filter(self, *_, reset_selection=False):
+        selected = None if reset_selection else self._current_id()
+        matches = self._matching_entries(self.search.text())
         self._match_count = len(matches)
         gallery = self._kind == "image" and self._gallery_btn.isChecked()
         self.list.setViewMode(QListView.IconMode if gallery else QListView.ListMode)

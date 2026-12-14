@@ -86,12 +86,12 @@ def main():
         picker._apply_filter()
         picker.list.setCurrentRow(40)
         picker.list.scrollToItem(picker.list.item(40))
-        scroll = picker.list.verticalScrollBar().value()
+        entries.insert(0, {"id": "new", "kind": "text", "text": "latest synthetic clipboard entry"})
         cover()
         press()
         assert pump(app, picker.is_foreground), 'Covered picker did not activate'
-        assert picker.search.text() == 'demo' and picker._current_id() == '40'
-        assert picker.list.verticalScrollBar().value() == scroll
+        assert picker.search.text() == '' and picker._current_id() == 'new'
+        assert picker.list.verticalScrollBar().value() == 0
         press()
         assert pump(app, lambda: not picker.isVisible()), 'Active picker did not toggle closed'
         cover()

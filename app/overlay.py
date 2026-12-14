@@ -6,12 +6,20 @@ import time
 
 from PySide6.QtCore import (QEasingCurve, QPoint, QRectF, Qt, QTimer,
                             QParallelAnimationGroup, QPropertyAnimation)
-from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QPainter, QPen, QTextOption
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen, QTextOption
 from PySide6.QtWidgets import QApplication, QWidget
 
 import icons
 import theme
+import hud_themes
 from mode_controls import ModeSelector
+
+
+RESULT_LABELS = {
+    "saved": "התמלול נשמר",
+    "withheld": "לא הודבק · התמלול נשמר",
+    "withheld_unsaved": "לא הודבק · השמירה לא אומתה",
+}
 
 
 def motion_enabled():
@@ -63,6 +71,9 @@ class Overlay(QWidget):
         self._mic = icons.icon("mic", "#FF777D", 24)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
+        self._result_timer = QTimer(self)
+        self._result_timer.setSingleShot(True)
+        self._result_timer.timeout.connect(lambda: self.set_state("idle"))
         self._entrance = QParallelAnimationGroup(self)
         self._slide = QPropertyAnimation(self, b"pos", self._entrance)
         self._fade = QPropertyAnimation(self, b"windowOpacity", self._entrance)
@@ -71,6 +82,18 @@ class Overlay(QWidget):
             animation.setEasingCurve(QEasingCurve.OutCubic)
             self._entrance.addAnimation(animation)
         QApplication.instance().screenRemoved.connect(self._screen_removed)
+        self.set_skin(hud_themes.DEFAULT)
+
+    def set_skin(self, key):
+        self.skin_key = hud_themes.normalize(key)
+        self.skin = hud_themes.THEMES[self.skin_key]
+        self.CARD_W = self.skin.width
+        self.CARD_H = self.skin.content_height + 80
+        self.setFixedSize(self.CARD_W + self.SHADOW * 2, self.CARD_H + self.SHADOW * 2)
+        self.mode.setGeometry(self.SHADOW + 4, self.SHADOW + self.skin.content_height,
+                              self.CARD_W - 8, 78)
+        self._reposition()
+        self.update()
 
     def nativeEvent(self, event_type, message):
         if sys.platform == "win32":
@@ -111,13 +134,28 @@ class Overlay(QWidget):
 
     def set_state(self, state):
         previous = self.state
-        self.state = state if state in ("recording", "transcribing", "polishing") else "idle"
+        self._result_timer.stop()
+        self.state = state if state in ("recording", "transcribing", "polishing", *RESULT_LABELS) else "idle"
         if self.state == "idle":
             self._timer.stop()
             self._entrance.stop()
             self.hide()
             self.setWindowOpacity(1.0)
             self._bind_screen(None)
+            return
+        if self.state in RESULT_LABELS:
+            # Do not surface the HUD in a new window when the active one was
+            # already dismissed (for example, during fullscreen pause).
+            if previous == "idle":
+                self.state = "idle"
+                return
+            self._timer.stop()
+            self._entrance.stop()
+            self.setWindowOpacity(1.0)
+            self._reposition()
+            self.setAccessibleName(RESULT_LABELS[self.state])
+            self._result_timer.start(1350 if self.state == "saved" else 2400)
+            self.update()
             return
         new_recording = self.state == "recording" and previous != "recording"
         if new_recording:
@@ -169,7 +207,8 @@ class Overlay(QWidget):
         QTextOption plus AlignAbsolute keeps each run in its own reserved region.
         Measure the actual font so a fallback font cannot silently clip a label.
         """
-        font = QFont(theme.pick_font())
+        font = QFont()
+        font.setFamilies([theme.pick_font(), "Segoe UI", "Arial", "Arial Hebrew"])
         font.setPixelSize(pixels)
         font.setBold(bold)
         while font.pixelSize() > 12:
@@ -195,41 +234,67 @@ class Overlay(QWidget):
         for spread in range(6, 0, -2):
             p.setBrush(QColor(0, 0, 0, 6))
             p.drawRoundedRect(card.adjusted(-spread, -spread + 2, spread, spread + 2),
-                              16 + spread, 16 + spread)
-        p.setBrush(QColor("#1C1F29"))
-        p.setPen(QPen(QColor("#424653"), 1))
-        p.drawRoundedRect(card, 16, 16)
+                              self.skin.radius + spread, self.skin.radius + spread)
+        gradient = QLinearGradient(card.topLeft(), card.bottomLeft())
+        gradient.setColorAt(0, QColor(self.skin.top))
+        gradient.setColorAt(1, QColor(self.skin.bottom))
+        p.setBrush(gradient)
+        p.setPen(QPen(QColor(self.skin.edge), 1))
+        p.drawRoundedRect(card, self.skin.radius, self.skin.radius)
+        if self.state in RESULT_LABELS:
+            result_color = QColor("#A2F2BB" if self.state == "saved" else "#FFD187")
+            center_x, center_y = s+30, s+self.skin.content_height//2
+            p.setPen(QPen(result_color, 2.5, Qt.SolidLine, Qt.RoundCap))
+            if self.state == "saved":
+                p.drawLine(center_x-6, center_y, center_x-2, center_y+4)
+                p.drawLine(center_x-2, center_y+4, center_x+7, center_y-5)
+            else:
+                p.drawLine(center_x, center_y-7, center_x, center_y+2)
+                p.drawPoint(center_x, center_y+7)
+            self._text(p, QRectF(s+57, s, self.CARD_W-73, self.skin.content_height),
+                       RESULT_LABELS[self.state], 16, "#F5F6FA", rtl=True, bold=True)
+            p.end()
+            return
         recording = self.state == "recording"
-        accent = QColor("#FF777D" if recording else "#F4CC77")
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#3B2832" if recording else "#3A3428"))
-        p.drawRoundedRect(QRectF(s + 320, s + 10, 26, 26), 9, 9)
+        accent = QColor(self.skin.accent)
+        status = ("מקליט" if recording else "מעבד עם \u2066AI\u2069 בענן"
+                  if self.state == "polishing" else "מתמלל במחשב")
+        w = self.CARD_W
+        y = s + (9 if self.skin.stacked else 12)
         if recording:
-            self._mic.paint(p, s + 324, s + 14, 18, 18)
+            self._mic.paint(p, s+w-36, y+3, 17, 17)
         else:
             p.setPen(QPen(accent, 2.5, Qt.SolidLine, Qt.RoundCap))
             angle = -(self.frame * 9 % 360) if self._motion else 90
-            p.drawArc(QRectF(s + 325, s + 15, 16, 16), angle * 16, 265 * 16)
-        # Top row: timer | 12px gap | title | 12px gap | icon.
-        self._text(p, QRectF(s + 100, s + 10, 208, 26),
-                   "מקליט" if recording else "מעבד עם AI בענן" if self.state == "polishing" else "מתמלל במחשב",
-                   15, "#F5F6FA", rtl=True, bold=True)
-        self._text(p, QRectF(s + 14, s + 10, 74, 26),
-                   f"{self._elapsed // 60:02d}:{self._elapsed % 60:02d}", 16, accent)
-        # Bottom row has a separate 94px waveform and a 106px Hebrew hint.
-        self._text(p, QRectF(s + 120, s + 48, 226, 18),
-                   "\u2066Esc\u2069 לביטול" if recording else
-                   "עריכת OpenAI" if self.state == "polishing" else "מעבד את ההקלטה",
-                   12, "#B9BFCE", rtl=True)
+            p.drawArc(QRectF(s+w-36, y+3, 15, 15), angle * 16, 265 * 16)
+        title_left = 85 if self.skin.stacked else 174
+        self._text(p, QRectF(s+title_left, y, w-title_left-46, 23), status,
+                   16, "#F5F6FA", rtl=True, bold=True)
+        self._text(p, QRectF(s+15, y, 56, 23),
+                   f"{self._elapsed // 60:02d}:{self._elapsed % 60:02d}", 14, "#CEDCE8")
+        if recording and self.skin_key != "quiet":
+            self._text(p, QRectF(s+w-141, s+(55 if self.skin.stacked else 36), 123, 18),
+                       "\u2066Esc\u2069 לביטול", 12, "#CEDCE8", rtl=True)
+        if self.skin.stacked:
+            p.setPen(QPen(QColor(self.skin.edge), 1))
+            p.drawLine(s+16, s+37, s+w-16, s+37)
+        x = s + (w//2 - 80 if self.skin.stacked else 74)
+        middle = s + (60 if self.skin.stacked else y-s+11)
         p.setPen(Qt.NoPen)
         p.setBrush(accent)
-        for i in range(16):
-            phase = self.frame * 0.22 if self._motion else 0
-            wave = (math.sin(phase + i * 0.55) + 1) / 2
-            if recording:
-                # Quiet microphone stays quiet: no artificial signal animation.
-                h = 3 + self._level * 11 * (0.35 + 0.65 * wave)
-            else:
-                h = 3 + 11 * (wave if self._motion else 0.25)
-            p.drawRoundedRect(QRectF(s + 14 + i * 6, s + 57 - h / 2, 4, h), 2, 2)
+        count = 20 if self.skin.stacked else 16
+        if recording:
+            for i in range(count):
+                phase = self.frame * 0.22 if self._motion else 0
+                wave = (math.sin(phase + i * 0.55) + 1) / 2
+                h = 3 + self._level * (24 if self.skin.stacked else 19) * (0.35 + 0.65 * wave)
+                gap = 8 if self.skin.stacked else 6
+                p.drawRoundedRect(QRectF(x+i*gap, middle-h/2, 3.5, h), 1.75, 1.75)
+        else:
+            for i in range(3):
+                dot = QColor(accent)
+                if self._motion and i != (self.frame // 6) % 3:
+                    dot.setAlpha(125)
+                p.setBrush(dot)
+                p.drawEllipse(QRectF(x+(62 if self.skin.stacked else 0)+i*13, middle-3, 6, 6))
         p.end()

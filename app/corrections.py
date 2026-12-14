@@ -224,13 +224,34 @@ def flag_tokens(text: str):
     return tokens
 
 
+# Protect literal contact tokens; this is not a URL validator or linkifier.
+# Stop at whitespace, markup delimiters and bidi control characters.
+_CONTACT = re.compile(
+    r"""(?<![\w@])(?:https?://|www\.|mailto:)[^\s<>"\u201c\u201d\u2066-\u2069\u202a-\u202e]+"""
+    r"|(?<![\w.!#$%&'*+/=?^\x60{|}~-])[\w.!#$%&'*+/=?^\x60{|}~-]+@"
+    r"(?:[^\W_](?:[^\W_]|-)*\.)+[^\W_\d]{2,}(?![\w-])",
+    re.IGNORECASE,
+)
+
+
+def _transform_plain_text(text, transform):
+    parts = []
+    start = 0
+    for contact in _CONTACT.finditer(text):
+        parts.append(transform(text[start:contact.start()]))
+        parts.append(contact.group())
+        start = contact.end()
+    parts.append(transform(text[start:]))
+    return "".join(parts)
+
+
 def apply(text: str) -> str:
     """Apply the learned {wrong: right} map to a transcription, matching whole
     Hebrew words only (so a correction never fires inside a larger word).
 
     All corrections run in a single pass (one alternation regex, longest keys
     first), so the output of one replacement can never be re-matched by another
-    (no A->B, B->C chaining into A->C)."""
+    (no A->B, B->C chaining into A->C). Web and email addresses are left intact."""
     if not text:
         return text
     with _lock:
@@ -241,7 +262,7 @@ def apply(text: str) -> str:
         re.escape(wrong) for wrong in sorted(corr, key=len, reverse=True))
     pattern = re.compile(
         f"(?<![{_HEB_LETTER}])(?:{alternation})(?![{_HEB_LETTER}])")
-    return pattern.sub(lambda m: corr[m.group()], text)
+    return _transform_plain_text(text, lambda part: pattern.sub(lambda m: corr[m.group()], part))
 
 
 def add_correction(wrong: str, right: str):
@@ -418,8 +439,10 @@ def format_bidi(text: str) -> str:
     """Wrap Latin (English/loanword) runs in directional isolates so they render
     left-to-right inside right-to-left Hebrew, without affecting the Hebrew flow.
 
+    Web and email addresses are left intact for downstream link recognition.
     No-op for text that has no Hebrew (pure English), or that is already wrapped.
     """
     if not text or _LRI in text or not _HEB_ANY.search(text):
         return text
-    return _LATIN_RUN.sub(lambda m: f"{_LRI}{m.group()}{_PDI}", text)
+    return _transform_plain_text(
+        text, lambda part: _LATIN_RUN.sub(lambda m: f"{_LRI}{m.group()}{_PDI}", part))

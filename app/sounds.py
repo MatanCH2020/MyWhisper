@@ -123,5 +123,23 @@ def done():
     pass
 
 
+def paste_withheld():
+    """One soft tone for a known pre-dispatch stop; honor mute and volume."""
+    if not _enabled or _volume <= 0:
+        return
+    tone = _cache.get("paste_withheld")
+    if tone is None:
+        rate = 44100
+        t = np.arange(int(0.13 * rate), dtype=np.float32) / rate
+        envelope = np.minimum(1.0, t / 0.009) * np.exp(-28 * t)
+        tone = (0.32 * envelope * np.sin(2 * np.pi * 740 * t), rate)
+        _cache["paste_withheld"] = tone
+    audio, rate = tone
+    try:
+        sd.play(audio * _volume, rate)
+    except Exception:
+        pass
+
+
 def error():
     _play("stop", 220)

@@ -181,6 +181,63 @@ class ClipboardWindowTest(unittest.TestCase):
         self.assertEqual(self.window.list.verticalScrollBar().value(), scroll)
         self.assertEqual(self.window.text_preview.verticalScrollBar().value(), 20)
 
+    def test_hotkey_reopen_selects_fresh_clip_even_with_a_page_of_favorites(self):
+        old = [{"id": str(i), "kind": "text", "text": f"demo {i}", "pinned": True}
+               for i in range(100)]
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        image_path = Path(folder.name) / "fictional.png"
+        image = QPixmap(32, 32)
+        image.fill(QColor("#2F6FE0"))
+        self.assertTrue(image.save(str(image_path)))
+        latest = {"id": "new", "kind": "image", "name": image_path.name,
+                  "path": str(image_path)}
+        for window_state in ("covered", "hidden", "minimized"):
+            with self.subTest(window_state=window_state):
+                self.pick.reset_mock()
+                self.show_entries(old)
+                self.window._set_filter("pinned")
+                self.window.search.setText("demo")
+                self.window._apply_filter()
+                self.window.list.setCurrentRow(50)
+                self.window.list.scrollToItem(self.window.list.item(50))
+                self.window._expand_btn.setChecked(True)
+                if window_state == "hidden":
+                    self.window.hide()
+                if window_state == "minimized":
+                    self.window.showMinimized()
+                with patch.object(self.window, "_force_foreground"), patch.object(self.window, "_fit_screen"):
+                    self.window.show_for([latest, *old], newest=True)
+                qapp.processEvents()
+                self.pick.assert_not_called()
+                self.assertEqual(self.window.search.text(), "")
+                self.assertFalse(self.window._expanded)
+                self.assertEqual(self.window._kind, "all")
+                self.assertEqual(self.window.list.item(0).data(Qt.UserRole), "new")
+                self.assertEqual(self.window._current_id(), "new")
+                self.assertEqual(self.window.list.verticalScrollBar().value(), 0)
+                QTest.keyClick(self.window.search, Qt.Key_Return)
+                self.pick.assert_called_once_with(latest)
+
+    def test_passive_refresh_after_hotkey_reopen_keeps_old_selection_and_query(self):
+        old = [{"id": str(i), "kind": "text", "text": f"demo {i}\n" * 40}
+               for i in range(130)]
+        with patch.object(self.window, "_force_foreground"), patch.object(self.window, "_fit_screen"):
+            self.window.show_for(old, newest=True)
+        self.window.search.setText("demo")
+        self.window._apply_filter()
+        self.window.list.setCurrentRow(50)
+        self.window.list.scrollToItem(self.window.list.item(50))
+        self.window.text_preview.verticalScrollBar().setValue(10)
+        position = self.window.list.verticalScrollBar().value()
+        newest = {"id": "new", "kind": "text", "text": "new, not a match"}
+        self.window.refresh_entries([newest, *old])
+        self.assertEqual(self.window.search.text(), "demo")
+        self.assertEqual(self.window._current_id(), "50")
+        self.assertEqual(self.window.list.verticalScrollBar().value(), position)
+        self.assertEqual(self.window.text_preview.verticalScrollBar().value(), 10)
+        self.pick.assert_not_called()
+
     def test_window_is_clamped_to_smaller_monitor(self):
         screen = Mock()
         screen.availableGeometry.return_value = QRect(-800, 0, 800, 600)

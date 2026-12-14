@@ -101,25 +101,68 @@ class OverlayTest(unittest.TestCase):
         # Exercise the actual paint path and actual font metrics; catch clipping,
         # overlapping regions and lost minimum spacing in both HUD states.
         original = self.hud._text
-        for state in ("recording", "transcribing"):
-            for elapsed in (0, 599, 600, 5999):
-                regions = []
+        for skin in overlay.hud_themes.THEMES:
+            self.hud.set_skin(skin)
+            for state in ("recording", "transcribing", "polishing"):
+                for elapsed in (0, 599, 600, 5999):
+                    regions = []
 
-                def measure(painter, rect, text, *args, **kwargs):
-                    original(painter, rect, text, *args, **kwargs)
-                    metrics = QFontMetricsF(painter.font())
-                    self.assertLessEqual(metrics.horizontalAdvance(text), rect.width())
-                    self.assertLessEqual(metrics.height(), rect.height())
-                    regions.append(rect)
+                    def measure(painter, rect, text, *args, **kwargs):
+                        original(painter, rect, text, *args, **kwargs)
+                        metrics = QFontMetricsF(painter.font())
+                        self.assertLessEqual(metrics.horizontalAdvance(text), rect.width())
+                        self.assertLessEqual(metrics.height(), rect.height())
+                        regions.append(rect)
 
-                self.hud.state = state
-                self.hud._elapsed = elapsed
-                with patch.object(self.hud, "_text", side_effect=measure):
-                    self.hud.grab()
-                self.assertEqual(len(regions), 3)
-                title, clock, hint = regions
-                self.assertGreaterEqual(title.left() - clock.right(), 12)
-                self.assertGreaterEqual(hint.top() - title.bottom(), 12)
+                    self.hud.state = state
+                    self.hud._elapsed = elapsed
+                    with patch.object(self.hud, "_text", side_effect=measure):
+                        self.hud.grab()
+                    title, clock, *hint = regions
+                    self.assertGreaterEqual(title.left() - clock.right(), 12)
+                    for rect in regions:
+                        self.assertLessEqual(rect.bottom(), self.hud.mode.y())
+                    if hint:
+                        self.assertGreaterEqual(hint[0].top(), title.bottom())
+                    self.assertLessEqual(self.hud.mode.geometry().right(), self.hud.width())
+                    self.assertLessEqual(self.hud.mode.geometry().bottom(), self.hud.height())
+
+    def test_skin_switch_preserves_active_state_timer_meter_and_screen(self):
+        self.hud.set_state("recording")
+        self.hud._elapsed = 24
+        self.hud._level = 0.7
+        control = self.hud.mode
+        widths = set()
+        for skin in overlay.hud_themes.THEMES:
+            self.hud.set_skin(skin)
+            self.assertIs(self.hud.mode, control)
+            self.assertEqual(self.hud.state, "recording")
+            self.assertEqual(self.hud._elapsed, 24)
+            self.assertEqual(self.hud._level, 0.7)
+            self.assertIs(self.hud._screen, self.left)
+            self.assertTrue(self.hud._timer.isActive())
+            self.assertEqual(self.hud.pos(), overlay.hud_position(
+                self.left.availableGeometry(), self.hud.size()))
+            widths.add(self.hud.width())
+        self.assertEqual(len(widths), len(overlay.hud_themes.THEMES))
+        self.hud.set_skin(["invalid"])
+        self.assertEqual(self.hud.skin_key, overlay.hud_themes.DEFAULT)
+        self.hud.set_state("idle")
+        self.hud.set_skin("studio")
+        self.assertFalse(self.hud.isVisible())
+
+    def test_completion_never_reopens_hidden_hud_and_cancels_on_new_recording(self):
+        self.hud.set_state("saved")
+        self.assertFalse(self.hud.isVisible())
+        self.hud.set_state("recording")
+        self.hud.set_state("transcribing")
+        self.hud.set_state("withheld_unsaved")
+        self.assertTrue(self.hud._result_timer.isActive())
+        self.assertFalse(self.hud._timer.isActive())
+        self.assertEqual(self.hud.accessibleName(), overlay.RESULT_LABELS["withheld_unsaved"])
+        self.hud.set_state("recording")
+        self.assertFalse(self.hud._result_timer.isActive())
+        self.assertTrue(self.hud._timer.isActive())
 
     def test_reduced_motion_and_nonactivation(self):
         self.hud.set_state("recording")

@@ -26,6 +26,7 @@ from widgets import FramelessWindow, NavRail, TitleBar
 HISTORY_PAGE = 25
 MAX_HISTORY_CARDS = HISTORY_PAGE  # first page; grows via _page_limit
 
+import hud_themes
 from overlay import Overlay  # re-export for existing UI callers
 
 
@@ -453,7 +454,7 @@ class HistoryCard(QFrame):
     always present but dimmed, and come to full strength under the cursor.
     """
 
-    def __init__(self, win, entry_id, text, time_str, original_text=None):
+    def __init__(self, win, entry_id, text, time_str, original_text=None, *, partial=False):
         super().__init__()
         self.setObjectName("card")
         p = win.p
@@ -462,7 +463,7 @@ class HistoryCard(QFrame):
         v.setSpacing(6)
 
         top = QHBoxLayout()
-        ts = QLabel(time_str)
+        ts = QLabel(f"{time_str} · תמלול חלקי" if partial else time_str)
         ts.setObjectName("hint")
         top.addWidget(ts)
         top.addStretch(1)
@@ -913,6 +914,7 @@ class AppUI(QObject):
         self.p = theme.palette(config.get("theme", "dark"))
         self._apply_global_style()
         self._overlay = Overlay(level_provider)
+        self._overlay.set_skin(config.get("hud_theme"))
         self._win = None
 
         self._overlay_sig.connect(self._set_overlay_on_main)
@@ -982,6 +984,13 @@ class AppUI(QObject):
             bring_forward(w)
         except Exception:
             pass
+
+    def set_hud_theme(self, key):
+        key = hud_themes.normalize(key)
+        self._overlay.set_skin(key)
+        if self.config.get("hud_theme") != key:
+            self.config["hud_theme"] = key
+            self.on_change(self.config)
 
     def toggle_theme(self):
         self.set_theme("light" if self.p["name"] == "dark" else "dark")

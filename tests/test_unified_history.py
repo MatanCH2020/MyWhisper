@@ -13,6 +13,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtWidgets import QApplication
 import clips
+import history
 import main
 import recorder
 import theme
@@ -46,23 +47,34 @@ class UnifiedStoreTest(unittest.TestCase):
         self.assertIn(image, entries)
         self.assertIn(copied, entries)
 
-    def test_failed_import_can_retry(self):
-        items = [{"text": "legacy", "time": "2020-01-01 12:00"}]
+    def test_failed_import_can_retry_without_projecting_partial_text(self):
+        with patch.object(history, "HISTORY_PATH", self.path.with_name("history.json")):
+            self.assertTrue(history.add("legacy"))
+            self.assertTrue(history.add("partial capture", partial=True))
+            items = history.load()
         with patch.object(clips, "_write", return_value=False):
             self.assertFalse(clips.import_transcriptions(items))
         self.assertEqual(clips.load(), [])
         self.assertTrue(clips.import_transcriptions(items))
-        self.assertEqual(len(clips.load()), 1)
+        self.assertTrue(clips.import_transcriptions(items))
+        self.assertEqual([entry["text"] for entry in clips.load()], ["legacy"])
+        self.assertEqual(clips.load()[0]["time"], items[1]["time"])
+
+    def test_partial_only_import_creates_no_clips(self):
+        items = [{"text": "partial capture", "time": "2020-01-01 12:00", "partial": True}]
+        self.assertTrue(clips.import_transcriptions(items))
+        self.assertEqual(clips.load(), [])
 
 
 class PipelineTest(unittest.TestCase):
-    def run_pipeline(self, *, enabled=True, destination=True, paste_failure=False):
+    def run_pipeline(self, *, enabled=True, destination=True, paste_result=True):
         app = main.Mywishper.__new__(main.Mywishper)
         QObject.__init__(app)
         app.config = {"clipboard_history": enabled, "clipboard_paused": True, "bidi_isolate": True}
         app.transcriber, app.ui, app.tray = Mock(), Mock(), Mock()
         app.transcriber.transcribe.return_value = "logical"
         app.clipwatch = Mock()
+        self.notice = app._dictation_notice = Mock()
         events = []
         with patch.object(main.corrections, "bias_terms", return_value=""), \
              patch.object(main.corrections, "english_terms", return_value=[]), \
@@ -71,7 +83,8 @@ class PipelineTest(unittest.TestCase):
              patch.object(main.history, "add", side_effect=lambda *a, **k: events.append("history")), \
              patch.object(main.clips, "add_text", side_effect=lambda s: events.append(s) or {}) as store, \
              patch.object(main, "same_destination", return_value=destination), \
-             patch.object(main, "paste_text", side_effect=lambda *a, **k: events.append("paste") or (False if paste_failure else True)):
+             patch.object(main, "foreground_is_fullscreen", return_value=False), \
+             patch.object(main, "paste_text", side_effect=lambda *a, **k: events.append("paste") or paste_result):
             app._worker([0], 123)
         return events, store
 
@@ -82,9 +95,16 @@ class PipelineTest(unittest.TestCase):
 
     def test_changed_destination_and_failed_paste_keep_text(self):
         for destination, failure in ((False, False), (True, True)):
-            events, store = self.run_pipeline(destination=destination, paste_failure=failure)
+            events, store = self.run_pipeline(destination=destination, paste_result=not failure)
             store.assert_called_once_with("logical")
             self.assertEqual(events[:2], ["history", "logical"])
+
+    def test_clipboard_conflict_keeps_one_transcript_and_reports_clipboard(self):
+        events, _ = self.run_pipeline(paste_result=main.CLIPBOARD_CHANGED)
+        self.assertEqual(events, ["history", "logical", "paste"])
+        self.notice.assert_called_once()
+        self.assertIn("שהלוח", self.notice.call_args.args[1])
+        self.assertNotIn("החלון", self.notice.call_args.args[1])
 
     def test_disabled_history_does_not_store_clip(self):
         events, store = self.run_pipeline(enabled=False)

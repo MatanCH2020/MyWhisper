@@ -61,7 +61,8 @@ class HistoryPageMixin:
                 self._hist_box.addWidget(
                     HistoryCard(self, e.get("id", ""),
                                 (e.get("text", "") or "").strip(),
-                                self._fmt_time(e.get("time", "")), e.get("original_text")))
+                                self._fmt_time(e.get("time", "")), e.get("original_text"),
+                                partial=e.get("partial") is True))
             if not matches:
                 self._hist_box.addWidget(
                     self._muted(f"לא נמצאו תוצאות עבור “{self.search.text().strip()}”")
@@ -183,7 +184,8 @@ class HistoryPageMixin:
             self._hist_box.addStretch(1)
         self._hist_box.insertWidget(
             0, HistoryCard(self, e.get("id", ""), text,
-                           self._fmt_time(e.get("time", "")), e.get("original_text")))
+                           self._fmt_time(e.get("time", "")), e.get("original_text"),
+                           partial=e.get("partial") is True))
         cards = [i for i in range(self._hist_box.count())
                  if isinstance(self._hist_box.itemAt(i).widget(), HistoryCard)]
         for i in reversed(cards[self._page_limit:]):

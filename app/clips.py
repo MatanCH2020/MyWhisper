@@ -98,6 +98,8 @@ def import_transcriptions(items):
         entries = _read()
         seen = {e.get("text") for e in entries if e.get("kind") == "text"}
         for item in items:
+            if item.get("partial") is True:
+                continue  # Keep the labeled recovery only in transcription history.
             text = item.get("text", "")
             if not text.strip() or len(text) > MAX_TEXT_CHARS or text in seen:
                 continue

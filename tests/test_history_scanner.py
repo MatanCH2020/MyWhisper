@@ -81,6 +81,35 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(corrections.list_corrections(), {})
         self.assertEqual(corrections.english_terms(), [])
 
+    def test_scan_never_projects_partial_text_or_learns_from_it(self):
+        history.add("מונח חלקי לבדיקה: פייתון", partial=True)
+        partial = history.load()[0]
+        _, scanner = self.setup_scanner(lambda request: httpx.Response(200, content=completed(
+            json.dumps({"changes": [proposal(self.key), proposal(partial["id"], "פייתון", "Python")]}))))
+        result = scanner.scan("gpt-6-luna")
+        self.assertEqual((result.status, result.total, result.scanned, result.corrected, result.learned),
+                         ("completed", 1, 1, 1, 1))
+        self.assertEqual(len(self.requests), 1)
+        payload = json.dumps(self.requests, ensure_ascii=False)
+        self.assertIn(self.key, payload)
+        self.assertNotIn(partial["id"], payload)
+        self.assertNotIn(partial["text"], payload)
+        self.assertEqual(history.load()[0], partial)
+        self.assertEqual(corrections.list_corrections(), {"גיטהאב": "GitHub"})
+        self.assertEqual(corrections.english_terms(), ["GitHub"])
+
+    def test_all_partial_history_skips_cloud_and_learning(self):
+        history.clear()
+        history.add("מילים ששוחזרו", partial=True)
+        before = history.load()
+        _, scanner = self.setup_scanner()
+        result = scanner.scan("gpt-6-luna")
+        self.assertEqual((result.status, result.total, result.scanned), ("empty", 0, 0))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(history.load(), before)
+        self.assertEqual(corrections.list_corrections(), {})
+        self.assertEqual(corrections.english_terms(), [])
+
     def test_existing_manual_rule_wins(self):
         corrections.add_correction("גיטהאב", "manual")
         _, scanner = self.setup_scanner()

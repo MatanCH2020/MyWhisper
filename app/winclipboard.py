@@ -132,6 +132,9 @@ class WindowsClipboard:
                 raise
             return before, _sequence()
 
+    def matches_sequence(self, sequence):
+        return bool(sequence and _sequence() == sequence)
+
     def restore(self, before, sequence):
         with self.opened():
             if not sequence or _sequence() != sequence:

@@ -902,6 +902,7 @@ class PipelineTests(unittest.TestCase):
              patch.object(main.clips, "add_text", return_value={}), \
              patch.object(main.history, "add") as saved, \
              patch.object(main, "paste_text") as paste, \
+             patch.object(main, "foreground_is_fullscreen", return_value=False), \
              patch.object(main, "same_destination", return_value=destination):
             app._worker([0], 123)
         return app, saved, paste

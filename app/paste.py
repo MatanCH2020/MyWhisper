@@ -7,6 +7,7 @@ library's input hooks are blocked by security software.
 import ctypes
 import time
 import logging
+from delivery import CLIPBOARD_CHANGED
 from winclipboard import WindowsClipboard
 
 log = logging.getLogger("paste")
@@ -31,7 +32,9 @@ def paste_text(text: str, restore_clipboard: bool = True, restore_delay: float =
 
     If restore_clipboard is True, the user's previous clipboard content is
     restored after restore_delay seconds (raise it in config for apps that are
-    slow to consume the paste).
+    slow to consume the paste). Return CLIPBOARD_CHANGED if the sequence
+    cannot be verified immediately before injection, or False for a changed
+    destination.
     """
     if not text:
         return
@@ -42,6 +45,11 @@ def paste_text(text: str, restore_clipboard: bool = True, restore_delay: float =
             time.sleep(0.05)
             if destination_check is not None and not destination_check():
                 return False
+            # A newer copy can arrive after write_text releases OpenClipboard.
+            # Never hold that lock across Ctrl+V: the target needs to read it.
+            # This check narrows the race, not an atomic paste guarantee.
+            if not clipboard.matches_sequence(sequence):
+                return CLIPBOARD_CHANGED
             for vk in _STRAY_MODS:
                 _key(vk, up=True)
             try:

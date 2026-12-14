@@ -56,7 +56,7 @@ def load():
         return entries
 
 
-def add(text: str, *, original_text=None, edit_status=None, edit_ms=None, edit_model=None):
+def add(text: str, *, original_text=None, edit_status=None, edit_ms=None, edit_model=None, partial=False):
     """Prepend a transcription with a local timestamp; cap the list length."""
     text = (text or "").strip()
     if not text:
@@ -65,6 +65,8 @@ def add(text: str, *, original_text=None, edit_status=None, edit_ms=None, edit_m
         entries = _read()
         entry = {"id": _new_id(), "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
                  "text": text}
+        if partial is True:
+            entry["partial"] = True
         if isinstance(original_text, str):
             entry["original_text"] = original_text
         if isinstance(edit_status, str):
@@ -141,7 +143,8 @@ def apply_scan(changes, model, save_undo=None):
         receipts = []
         for entry in entries:
             change = changes.get(entry.get("id"))
-            if not change or entry["text"] != change[0] or change[0] == change[1]:
+            if (entry.get("partial") is True or not change
+                    or entry["text"] != change[0] or change[0] == change[1]):
                 continue
             before = dict(entry)
             entry.setdefault("original_text", entry["text"])

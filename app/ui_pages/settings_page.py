@@ -3,6 +3,7 @@ from platform_support import IS_MAC
 import threading
 
 import theme
+import hud_themes
 
 from version import __version__ as APP_VERSION
 
@@ -154,6 +155,19 @@ class SettingsPageMixin:
 
         # appearance
         ap = SettingsSection("מראה וצלילים")
+        appearance = QHBoxLayout()
+        appearance.addWidget(self._plain("ערכת עיצוב לחיווי ההכתבה"))
+        appearance.addStretch(1)
+        self._hud_theme = QComboBox()
+        self._hud_theme.setAccessibleName("ערכת עיצוב לחיווי ההכתבה")
+        for key, skin in hud_themes.THEMES.items():
+            self._hud_theme.addItem(skin.name, key)
+        self._hud_theme.setCurrentIndex(self._hud_theme.findData(
+            hud_themes.normalize(self.ui.config.get("hud_theme"))))
+        self._hud_theme.currentIndexChanged.connect(
+            lambda _index: self.ui.set_hud_theme(self._hud_theme.currentData()))
+        appearance.addWidget(self._hud_theme)
+        ap.content.addLayout(appearance)
         row = QHBoxLayout()
         row.addWidget(self._plain("מצב כהה"))
         row.addStretch(1)

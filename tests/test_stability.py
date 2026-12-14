@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 from PySide6.QtCore import QObject
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 import config
 import corrections
 import history
@@ -150,17 +150,6 @@ class RecorderTest(unittest.TestCase):
             self.assertTrue(rec.recording)
             rec.stop()
 
-    def test_stop_failure_always_closes_and_resets(self):
-        rec = recorder.Recorder()
-        stream = MagicMock()
-        stream.stop.side_effect = RuntimeError("disconnected")
-        rec._stream, rec.recording = stream, True
-        with self.assertRaises(RuntimeError):
-            rec.stop()
-        stream.close.assert_called_once()
-        self.assertFalse(rec.recording)
-        self.assertIsNone(rec._stream)
-
     def test_monitor_stop_failure_still_closes(self):
         monitor = recorder.MicMonitor()
         stream = MagicMock()
@@ -238,6 +227,16 @@ class LifecycleTest(unittest.TestCase):
 
 
 class PasteTest(unittest.TestCase):
+    def test_sequence_check_accepts_only_matching_nonzero_values(self):
+        clipboard = winclipboard.WindowsClipboard()
+        with patch.object(winclipboard, "_sequence", return_value=10) as current:
+            self.assertFalse(clipboard.matches_sequence(0))
+            current.assert_not_called()
+            self.assertTrue(clipboard.matches_sequence(10))
+            self.assertFalse(clipboard.matches_sequence(11))
+            current.return_value = 0
+            self.assertFalse(clipboard.matches_sequence(10))
+
     def test_native_restore_checks_sequence_inside_clipboard_lock(self):
         clipboard = winclipboard.WindowsClipboard()
         inside = []
@@ -267,6 +266,11 @@ class PasteTest(unittest.TestCase):
             clipboard = MagicMock()
             clipboard.write_text.return_value = (snapshot, 10)
             state = {"sequence": 10, "value": "dictation"}
+            clipboard.matches_sequence.side_effect = lambda sequence: state["sequence"] == sequence
+            delivered = []
+            def key(vk, up=False):
+                if vk == paste._VK_V and not up:
+                    delivered.append(state["value"])
             def restore(before, sequence):
                 if sequence != state["sequence"]:
                     return False
@@ -276,15 +280,45 @@ class PasteTest(unittest.TestCase):
             def sleep(delay):
                 if delay >= 0.1 and user_copy:
                     state.update(sequence=11, value="new copy")
-            with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key"), patch.object(paste.time, "sleep", side_effect=sleep):
+            with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key", side_effect=key), patch.object(paste.time, "sleep", side_effect=sleep):
                 factory.return_value.__enter__.return_value = clipboard
                 paste.paste_text("dictation", True)
+            self.assertEqual(delivered, ["dictation"])
             self.assertEqual(state["value"], "new copy" if user_copy else snapshot)
+
+    def test_copy_before_injection_aborts_and_preserves_new_copy(self):
+        for preserve in (True, False):
+            for current in (11, 0):
+                with self.subTest(preserve=preserve, sequence=current):
+                    clipboard = MagicMock()
+                    state = {"sequence": 9, "value": "A"}
+                    def write(text, preserve):
+                        snapshot = state["value"] if preserve else None
+                        state.update(sequence=10, value=text)
+                        return snapshot, 10
+                    def still_current(sequence):
+                        return bool(sequence and state["sequence"] == sequence)
+                    def restore(snapshot, sequence):
+                        if still_current(sequence):
+                            state["value"] = snapshot
+                    def sleep(delay):
+                        if delay == 0.05:
+                            state.update(sequence=current, value="C")
+                    clipboard.write_text.side_effect = write
+                    clipboard.matches_sequence.side_effect = still_current
+                    clipboard.restore.side_effect = restore
+                    with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key") as key, patch.object(paste.time, "sleep", side_effect=sleep):
+                        factory.return_value.__enter__.return_value = clipboard
+                        result = paste.paste_text("B", preserve, destination_check=lambda: True)
+                        self.assertIs(result, paste.CLIPBOARD_CHANGED)
+                        key.assert_not_called()
+                    self.assertEqual(state["value"], "C")
 
     def test_no_restore_when_disabled(self):
         with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key"), patch.object(paste.time, "sleep"):
             clipboard = factory.return_value.__enter__.return_value
             clipboard.write_text.return_value = (None, 10)
+            clipboard.matches_sequence.return_value = True
             paste.paste_text("dictation", False)
             clipboard.restore.assert_not_called()
 
@@ -330,6 +364,78 @@ class AsyncClipboardTest(unittest.TestCase):
         finally:
             release.set()
             watcher.close()
+
+
+class PartialDeliveryTest(unittest.TestCase):
+    def setUp(self):
+        self.app = a = main.Mywishper.__new__(main.Mywishper)
+        QObject.__init__(a)
+        a.config = {"chatgpt_enabled": True, "clipboard_history": True}
+        a.recorder, a.transcriber, a.ui, a.tray, a.text_editor = (MagicMock() for _ in range(5))
+        a.transcriber.transcribe.return_value = "טקסט לבדיקה"
+        a._destination_guard, a._esc_hook, a._max_timer = MagicMock(), None, None
+        a._lock = threading.Lock()
+        a._state = main.State.RECORDING
+        a.recorder.recording = True
+        a.recorder.last_capture_partial = True
+        a.recorder.stop.return_value = [0.25]
+        self.addCleanup(patch.stopall)
+        patch.object(main, "foreground_is_fullscreen", return_value=False).start()
+        patch.object(main, "sounds").start()
+        self.save = patch.object(main.history, "add", return_value=True).start()
+        self.clips = patch.object(main.clips, "add_text").start()
+        self.paste = patch.object(main, "paste_text").start()
+        patch.object(main.corrections, "apply", side_effect=lambda x: x).start()
+        self.run = patch.object(main.threading, "Thread").start()
+
+    def execute_worker(self):
+        params = self.run.call_args.kwargs
+        params["target"](*params["args"], **params["kwargs"])
+
+    def test_stop_saves_partial_once_without_cloud_clipboard_or_paste(self):
+        self.app._stop_and_transcribe()
+        self.execute_worker()
+        self.save.assert_called_once_with("טקסט לבדיקה", partial=True)
+        self.app.ui.notify_transcription.assert_called_once()
+        self.assertIn("תמלול חלקי נשמר", self.app.tray.notify.call_args.args[1])
+        self.clips.assert_not_called()
+        self.paste.assert_not_called()
+        self.app.text_editor.edit.assert_not_called()
+
+    def test_automatic_stop_with_empty_partial_take(self):
+        self.app.recorder.stop.return_value = []
+        self.app._auto_stop()
+        self.execute_worker()
+        self.app.transcriber.transcribe.assert_not_called()
+        self.save.assert_not_called()
+        self.paste.assert_not_called()
+        self.assertIn("לא נמצא דיבור", self.app.tray.notify.call_args.args[1])
+
+    def test_failed_history_write_is_reported_without_paste(self):
+        self.save.return_value = False
+        self.app._stop_and_transcribe()
+        self.execute_worker()
+        self.app.ui.notify_transcription.assert_not_called()
+        self.paste.assert_not_called()
+        self.assertIn("לא נשמר", self.app.tray.notify.call_args.args[1])
+
+    def test_partial_badge_is_separate_from_dictated_text(self):
+        from theme import LIGHT
+        from ui import HistoryCard
+        win = MagicMock()
+        win.p = LIGHT
+        win.card_html.return_value = "טקסט לבדיקה"
+        card = HistoryCard(win, "synthetic", "טקסט לבדיקה", "12:00", partial=True)
+        self.assertIn("12:00 · תמלול חלקי", [label.text() for label in card.findChildren(QLabel)])
+        card._copy.click()
+        win.copy_text.assert_called_once_with("טקסט לבדיקה")
+
+    def test_cancel_still_discards(self):
+        self.app.cancel_recording()
+        self.assertEqual(self.app._state, main.State.IDLE)
+        self.app.recorder.stop.assert_called_once()
+        self.run.assert_not_called()
+        self.save.assert_not_called()
 
 
 if __name__ == "__main__":

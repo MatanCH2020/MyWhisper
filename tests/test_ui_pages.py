@@ -78,6 +78,20 @@ class PagesTest(unittest.TestCase):
         self.assertTrue(w._upd_btn.hasFocus())
         self.assertEqual(scroll.verticalScrollBar().value(), offset)
 
+    def test_hud_appearance_picker_persists_without_changing_other_settings(self):
+        ui, w = self.settings()
+        ui.on_change = Mock()
+        before = dict(ui.config)
+        for key in ("quiet", "studio", "capsule"):
+            w._hud_theme.setCurrentIndex(w._hud_theme.findData(key))
+            self.assertEqual(ui._overlay.skin_key, key)
+            self.assertEqual(ui.config, dict(before, hud_theme=key))
+        self.assertEqual(ui.on_change.call_count, 3)
+        rebuilt = AppUI(dict(ui.config, hud_theme="studio"), lambda: 0, lambda cfg: True,
+                        lambda: [], lambda *a: True, lambda s: None, lambda *a: None)
+        self.addCleanup(rebuilt._overlay.close)
+        self.assertEqual(rebuilt._overlay.skin_key, "studio")
+
     def test_shortcut_capture_cancel_rejection_and_success(self):
         ui, w = self.settings()
         ui.set_hotkey = Mock(return_value=False)

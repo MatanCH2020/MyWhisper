@@ -1,6 +1,7 @@
 """Microphone recording via sounddevice -> float32 numpy buffer at 16 kHz mono."""
 import logging
 import queue
+import threading
 import numpy as np
 import sounddevice as sd
 from platform_support import IS_MAC
@@ -170,8 +171,9 @@ class Recorder:
 
     def __init__(self, device=None):
         self._stream = None
-        self._chunks = []
         self._q = queue.Queue()
+        self._accepting = threading.Event()
+        self.last_capture_partial = False
         self.recording = False
         self._level = 0.0  # smoothed RMS level (0..1-ish) for the live animation
         # Selected input device name (str), or None for the system default.
@@ -185,16 +187,17 @@ class Recorder:
         """Resolve the selected input; only an unset selection uses the default."""
         return selected_device(self.device)
 
-    def _callback(self, indata, frames, time_info, status):
-        if status:
-            log.warning("%s", status)
-        # Track a smoothed loudness level for the recording animation.
-        rms = float(np.sqrt(np.mean(np.square(indata, dtype=np.float64))))
-        # Map RMS to a lively 0..1 range and smooth to avoid jitter.
-        target = min(1.0, rms * 12.0)
-        self._level += (target - self._level) * 0.5
-        # Copy because sounddevice reuses the buffer.
-        self._q.put(indata.copy())
+    def _stream_callback(self, blocks, accepting):
+        # Bind callbacks to one take, even if the old driver fails to close.
+        def callback(indata, frames, time_info, status):
+            if not accepting.is_set():
+                return
+            if status:
+                log.warning("%s", status)
+            self._level = _rms_level(indata, self._level)
+            # Copy because sounddevice reuses the buffer.
+            blocks.put((indata.copy(), bool(getattr(status, "input_overflow", False))))
+        return callback
 
     def get_level(self) -> float:
         """Current smoothed mic loudness in ~0..1, for the UI animation."""
@@ -203,8 +206,9 @@ class Recorder:
     def start(self):
         if self.recording:
             return
-        self._chunks = []
         self._q = queue.Queue()
+        self._accepting = threading.Event()
+        self.last_capture_partial = False
         self._level = 0.0
         device = self._resolve_device()
         self._capture_rate = capture_rate(device)
@@ -213,11 +217,13 @@ class Recorder:
             channels=CHANNELS,
             dtype="float32",
             device=device,
-            callback=self._callback,
+            callback=self._stream_callback(self._q, self._accepting),
         )
+        self._accepting.set()
         try:
             self._stream.start()
         except Exception:
+            self._accepting.clear()
             try:
                 self._stream.close()
             finally:
@@ -227,23 +233,32 @@ class Recorder:
         self.recording = True
 
     def stop(self) -> np.ndarray:
-        """Stop recording and return the captured mono float32 audio (may be empty)."""
+        """Return captured audio, marking any known discontinuity for this take."""
+        self.last_capture_partial = False
         if self._stream is None:
             self.recording = False
             return np.array([], dtype=np.float32)
         stream, self._stream = self._stream, None
         try:
-            try:
-                stream.stop()
-            finally:
-                stream.close()
+            for finish in (stream.stop, stream.close):
+                try:
+                    finish()
+                except Exception:
+                    self.last_capture_partial = True
+                    log.exception("Microphone teardown failed; preserving captured audio")
         finally:
+            self._accepting.clear()
             self.recording = False
             self._level = 0.0
-        # Drain the queue into a single contiguous array.
-        while not self._q.empty():
-            self._chunks.append(self._q.get())
-        if not self._chunks:
+        chunks = []
+        while True:
+            try:
+                block, overflow = self._q.get_nowait()
+            except queue.Empty:
+                break
+            chunks.append(block)
+            self.last_capture_partial |= overflow
+        if not chunks:
             return np.array([], dtype=np.float32)
-        audio = np.concatenate(self._chunks, axis=0).flatten().astype(np.float32)
+        audio = np.concatenate(chunks, axis=0).flatten().astype(np.float32)
         return resample_capture(audio, getattr(self, "_capture_rate", SAMPLE_RATE))

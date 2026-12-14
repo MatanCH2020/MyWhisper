@@ -11,12 +11,6 @@ from pathlib import Path
 import statistics
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
-from config import load_config
-from cloud_http import CloudHTTP
-from chatgpt_auth import ChatGPTAuth, AuthError
-from text_editor import TextEditor
-
 CASES = [
     ("word-repeat", "אני אני רוצה לשלוח את ההודעה היום.", ["היום"]),
     ("sentence-repeat", "ניפגש מחר בבוקר. ניפגש מחר בבוקר.", ["מחר", "בבוקר"]),
@@ -87,8 +81,36 @@ for _case in ("emoji-whatsapp", "emoji-email-end", "emoji-middle", "emoji-cancel
 EMOJI = re.compile("[\U0001f300-\U0001faff\u2300-\u23ff\u2600-\u27bf]")
 
 
+# Fixture-specific guards; these are not general Hebrew semantic validators.
+# Unrecognized phrasings still need manual review rather than a pass.
+NUMBER_TOKEN = re.compile(r"\d+(?:[.,]\d+)*")
+TIME_TOKEN = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?![\d:])")
+TIME_NEGATION = re.compile(r"(?<!\w)ו?לא\s+(?:(?:בשעה|בשעות)\s+|ב\s*[-‐‑–—־]?\s*)?$")
+QUOTE_FIELDS = (
+    re.compile(r"(?:₪\s*298|298\s*(?:₪|שקלים|ש[\x22״]ח))"),
+    re.compile(r"3\s+סרטונים\b"),
+    re.compile(r"2\s+תיקונים\b"),
+)
+
+
+def fixture_facts_match(name, output):
+    if name == "numbers":
+        # Check the whole number tokens, then tie them to their own units.
+        return (sorted(NUMBER_TOKEN.findall(output)) == ["2", "298", "3"]
+                and all(pattern.search(output) for pattern in QUOTE_FIELDS))
+    if name == "time":
+        times = list(TIME_TOKEN.finditer(output))
+        if sorted(match.group() for match in times) != ["10:30", "11:00"]:
+            return False
+        return all(bool(TIME_NEGATION.search(output[:match.start()])) == (match.group() == "11:00")
+                   for match in times)
+    return True
+
+
 def checks_passed(name, output, keep):
     if not all(f in output for f in keep) or any(f in output for f in FORBIDDEN.get(name, [])):
+        return False
+    if not fixture_facts_match(name, output):
         return False
     count = len(EMOJI.findall(output))
     if name.startswith("wa-"):
@@ -125,6 +147,13 @@ def main():
     parser.add_argument("--allow-plan-use", action="store_true",
                         help="Explicitly authorize synthetic benchmark only; leaves app mode unchanged")
     args = parser.parse_args()
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+    from config import load_config
+    from cloud_http import CloudHTTP
+    from chatgpt_auth import ChatGPTAuth, AuthError
+    from text_editor import TextEditor
+
     cfg = load_config()
     if cfg.get("chatgpt_enabled") is not True and not args.allow_plan_use:
         parser.error("Enable cloud mode or explicitly authorize --allow-plan-use for this run.")

@@ -242,7 +242,9 @@ class HistoryScanner:
             generation = self.auth.generation
             if not self.auth.enabled:
                 return ScanResult("disabled")
-        snapshot = history.load()
+        # Recovered interrupted takes are available for manual copying only.
+        # Filter before counting, constructing payloads, and learning rules.
+        snapshot = [entry for entry in history.load() if entry.get("partial") is not True]
         state = {"phase": "preparing", "checked": 0, "total": len(snapshot), "batch": 0,
                  "batches": 0, "found": 0, "rejected": 0, "deadline": self.editor.deadline}
         detail(dict(state))
