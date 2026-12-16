@@ -220,6 +220,18 @@ class LifecycleTest(unittest.TestCase):
         self.app.recorder.start.assert_not_called()
         self.app.recorder.stop.assert_not_called()
 
+    def test_gpu_retry_only_starts_with_new_recording(self):
+        self.app.transcriber.cuda_retry_due.return_value = True
+        with patch.object(main.threading, "Thread") as thread:
+            self.app.toggle()
+            thread.assert_called_once_with(target=self.app._load_model, daemon=True)
+            self.app.recorder.start.assert_called_once()
+            self.app._loading = False
+            with patch.object(self.app, "_stop_and_transcribe") as stop:
+                self.app.toggle()
+                stop.assert_called_once()
+            thread.assert_called_once()
+
     def test_auto_stop_failure_recovers(self):
         self.app._state = main.State.RECORDING
         self.app.recorder.recording = True

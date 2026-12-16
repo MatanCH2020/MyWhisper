@@ -17,6 +17,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget
 import main
 from delivery import DestinationGuard
+from platform_support import is_foreground
 
 qapp = QApplication([])
 qapp.setQuitOnLastWindowClosed(False)
@@ -69,6 +70,10 @@ class Check(QObject):
         QTimer.singleShot(100, self.run)
 
     def run(self):
+        if not is_foreground(self.target) or not self.editor.hasFocus():
+            print("Test editor not focused; skipping native paste", flush=True)
+            qapp.exit(2)
+            return
         self.guard = DestinationGuard().start()
         threading.Thread(target=self.app._worker, args=([0], self.guard), daemon=True).start()
         if self.phase == 1:

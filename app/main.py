@@ -227,6 +227,7 @@ class Mywishper(QObject):
         self._loading = False           # model load in progress
         self._fullscreen_paused = False
         self._model_ever_ready = False  # first successful load happened
+        self._fallback_announced = False
         self._last_used = time.monotonic()
         self._resource_timer = None     # idle / fullscreen release poll
 
@@ -646,8 +647,10 @@ class Mywishper(QObject):
                 # Released to save resources: warm it up now; the transcription
                 # worker waits for it. Recording itself needs no model.
                 self._start_load_async()
-            if self._state == State.TRANSCRIBING:
-                return  # mid-transcription, ignore extra presses
+            elif (not IS_MAC and not self.recorder.recording
+                  and self.transcriber.cuda_retry_due()):
+                # Overlap recovery with capture, never with an active decode.
+                self._start_load_async()
             try:
                 if not self.recorder.recording:
                     self._start_recording()
@@ -816,6 +819,7 @@ class Mywishper(QObject):
                     return (not (self.config.get("release_on_fullscreen", True)
                                  and foreground_is_fullscreen()) and original_check())
                 if getattr(self, "_fullscreen_paused", False) or not destination_check():
+                    log.info("Transcription saved; destination no longer active")
                     if not getattr(self, "_fullscreen_paused", False):
                         self._dictation_notice("MyWhisper — הטקסט מוכן",
                                          "החלון הפעיל השתנה. הטקסט נשמר בהיסטוריה ומוכן להעתקה.")
@@ -875,6 +879,19 @@ class Mywishper(QObject):
             self._resource_poll()
             if not self._fullscreen_paused:
                 self.tray.set_state("idle", "MyWhisper — מוכן")
+                self._notify_fallback()
+
+    def _notify_fallback(self):
+        reason = self.transcriber.fallback_reason
+        if not reason:
+            self._fallback_announced = False
+        elif not getattr(self, "_fallback_announced", False):
+            self._fallback_announced = True
+            hint = ("אין מספיק זיכרון להאצה גרפית. התמלול פועל זמנית על המעבד ועלול להתארך."
+                    if reason == "out of memory" else
+                    "ההאצה הגרפית אינה זמינה. התמלול פועל על המעבד ועלול להתארך. "
+                    "בדקו את מנהל ההתקן של NVIDIA ואת התקנת CUDA.")
+            self.tray.notify("MyWhisper — מצב CPU", hint, "warning")
 
     def start(self):
         self._sync_fullscreen()
@@ -924,7 +941,8 @@ class Mywishper(QObject):
             if not self._startup:
                 self.open_mac_setup()
             return
-        if self._loading or self.transcriber.is_loaded():
+        if self._loading or (self.transcriber.is_loaded()
+                             and (IS_MAC or not self.transcriber.cuda_retry_due())):
             return
         self._load_error = False
         self._loading = True
@@ -942,7 +960,10 @@ class Mywishper(QObject):
 
     def _load_model(self):
         try:
-            self.transcriber.load()
+            if IS_MAC:
+                self.transcriber.load()
+            else:
+                self.transcriber.load(retry_cuda=True)
         except Exception:
             log.exception("Model load failed")
             self._load_finished.emit(False)
@@ -973,14 +994,8 @@ class Mywishper(QObject):
         if not self.recorder.recording and self._state == State.IDLE:
             self.tray.set_state("idle", "MyWhisper — מוכן")
         log.info("Model ready. Press the hotkey to dictate. (Quit from the tray icon.)")
-        # A silent GPU->CPU fallback would otherwise only show as 10x slower
-        # transcription; surface it once (on the first load).
-        if first_ready and self.transcriber.fallback_reason:
-            self.tray.notify(
-                "MyWhisper — מצב CPU",
-                "טעינת ה-GPU נכשלה, התמלול ירוץ על המעבד (איטי יותר). "
-                "בדוק דרייבר NVIDIA וספריות CUDA (setup.ps1).", "warning")
-        elif first_ready and self._startup and self._hotkey_ready:
+        self._notify_fallback()
+        if first_ready and not self.transcriber.fallback_reason and self._startup and self._hotkey_ready:
             mic_name = self.config.get("input_device")
             mic_available = (any(name == mic_name for _, name in list_input_devices())
                              if mic_name else has_input_device())
