@@ -42,7 +42,15 @@ _REGISTERED = {"html format", "rich text format", "png",
                "org.nspasteboard.concealedtype"}
 
 
+def current_sequence():
+    """Return the Windows clipboard generation without opening or reading it."""
+    return _sequence()
+
+
 class WindowsClipboard:
+    def __init__(self, on_write=None):
+        self._on_write = on_write
+
     def __enter__(self):
         self.hwnd = _create(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
         if not self.hwnd:
@@ -121,20 +129,35 @@ class WindowsClipboard:
                 if h:
                     _free(h)
 
+    def _replace_tracked(self, formats):
+        # Publish the generation while OpenClipboard still excludes new copies.
+        # Include partial failures and rollback, never an unchanged generation.
+        prior = _sequence() if self._on_write else None
+        try:
+            self._replace(formats)
+        finally:
+            sequence = _sequence()
+            if self._on_write and sequence and sequence != prior:
+                self._on_write(sequence)
+        return sequence
+
     def write_text(self, text, preserve=True):
         with self.opened():
             before = self._snapshot() if preserve else None
             try:
-                self._replace([(13, (text + "\0").encode("utf-16-le"))])
+                sequence = self._replace_tracked([(13, (text + "\0").encode("utf-16-le"))])
             except Exception:
                 if before is not None:
-                    self._replace(before)
+                    self._replace_tracked(before)
                 raise
-            return before, _sequence()
+            return before, sequence
+
+    def matches_sequence(self, sequence):
+        return bool(sequence and _sequence() == sequence)
 
     def restore(self, before, sequence):
         with self.opened():
             if not sequence or _sequence() != sequence:
                 return False
-            self._replace(before)
+            self._replace_tracked(before)
             return True

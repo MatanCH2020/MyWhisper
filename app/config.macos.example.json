@@ -25,6 +25,7 @@
   "highlight_unknown": true,
   "bidi_isolate": true,
   "theme": "dark",
+  "hud_theme": "capsule",
   "chatgpt_enabled": false,
   "chatgpt_model": "",
   "chatgpt_browser": "system",

@@ -26,7 +26,18 @@ class ClipboardToggleTest(TestCase):
                 load.assert_not_called()
             else:
                 picker.hide.assert_not_called()
-                picker.show_for.assert_called_once_with([], preserve=visible)
+                picker.show_for.assert_called_once_with([], newest=True)
+
+    def test_non_hotkey_open_can_preserve_visible_picker(self):
+        import main
+        picker = Mock()
+        picker.is_foreground.return_value = True
+        picker.isVisible.return_value = True
+        owner = SimpleNamespace(_clip_picker=picker)
+        with patch.object(main.clips, "load", return_value=[]):
+            main.Mywishper.show_clips(owner, toggle=False)
+        picker.hide.assert_not_called()
+        picker.show_for.assert_called_once_with([], preserve=True)
 
 
 class WindowsActivationTest(TestCase):

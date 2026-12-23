@@ -61,7 +61,8 @@ class HistoryPageMixin:
                 self._hist_box.addWidget(
                     HistoryCard(self, e.get("id", ""),
                                 (e.get("text", "") or "").strip(),
-                                self._fmt_time(e.get("time", "")), e.get("original_text")))
+                                self._fmt_time(e.get("time", "")), e.get("original_text"),
+                                partial=e.get("partial") is True))
             if not matches:
                 self._hist_box.addWidget(
                     self._muted(f"לא נמצאו תוצאות עבור “{self.search.text().strip()}”")
@@ -183,17 +184,20 @@ class HistoryPageMixin:
             self._hist_box.addStretch(1)
         self._hist_box.insertWidget(
             0, HistoryCard(self, e.get("id", ""), text,
-                           self._fmt_time(e.get("time", "")), e.get("original_text")))
+                           self._fmt_time(e.get("time", "")), e.get("original_text"),
+                           partial=e.get("partial") is True))
         cards = [i for i in range(self._hist_box.count())
                  if isinstance(self._hist_box.itemAt(i).widget(), HistoryCard)]
         for i in reversed(cards[self._page_limit:]):
             w = self._hist_box.takeAt(i).widget()
             if w is not None:
                 w.deleteLater()
-        # One more entry now sits behind the fold — keep the footer count honest.
-        if self._more_ref is not None:
-            remaining = len(entries) - self._page_limit
-            if remaining > 0:
+        # Crossing a page boundary creates the footer before the trailing stretch.
+        remaining = len(entries) - self._page_limit
+        if remaining > 0:
+            if self._more_ref is None:
+                self._hist_box.insertWidget(self._hist_box.count() - 1, self._more_btn(remaining))
+            else:
                 self._more_ref.setText(f"הצג עוד  ({remaining} נוספים)")
 
 
@@ -318,18 +322,24 @@ class HistoryPageMixin:
 
 
     def _clear_all(self):
-        # Deleting the whole history is irreversible (history.clear() unlinks the
-        # file), and the button sits right next to "refresh" — always confirm.
-        n = len(self._entries or self.ui.get_history())
-        if not n:
+        if self._scan_busy:
+            self._toast.show_message("כדי למחוק את ההיסטוריה, יש לסיים או לבטל את הסריקה במילון.")
+            return
+        # A previous incomplete clear can leave scan data even with no cards.
+        entries = self.ui.get_history()
+        n = len(entries)
+        if not n and not self.ui.cloud_supported:
             return
         # Built with explicit buttons rather than QMessageBox.question(), whose
         # standard buttons render as English "Yes"/"No" inside this all-Hebrew UI.
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("MyWhisper")
-        box.setText(f"למחוק את כל ההיסטוריה? {n} תמלולים יימחקו לצמיתות, "
-                    "ואי אפשר לשחזר אותם.")
+        box.setText(f"למחוק את כל התמלולים מההיסטוריה ({n})?" if n else "למחוק את נתוני הסריקה?")
+        scope = ("גם סיכום הסריקה וגיבוי התמלולים לביטול התיקונים יימחקו. "
+                 if self.ui.cloud_supported else "")
+        box.setInformativeText(scope + "היסטוריית הלוח, כולל עותקי תמלולים, והמילון יישארו. "
+                               "אי אפשר לבטל את המחיקה.")
         delete_btn = box.addButton("מחק הכל", QMessageBox.DestructiveRole)
         cancel_btn = box.addButton("ביטול", QMessageBox.RejectRole)
         box.setDefaultButton(cancel_btn)      # Enter cancels
@@ -337,6 +347,15 @@ class HistoryPageMixin:
         box.exec()
         if box.clickedButton() is not delete_btn:
             return
-        self.ui.clear_history()
+        if self._scan_busy or self.ui.get_history() != entries:
+            self._toast.show_message("ההיסטוריה השתנתה בזמן האישור. יש לבדוק אותה ולנסות שוב.")
+            self.refresh_history()
+            return
+        cleared = self.ui.clear_history() is True
         self._invalidate_cards()
         self.refresh_history()
+        if self.ui.cloud_supported:
+            self._refresh_scan_after_clear(cleared)
+        # Replace any single-entry undo action still attached to the toast.
+        self._toast.show_message("המחיקה הושלמה." if cleared else
+                                 "המחיקה לא הושלמה. חלק מהנתונים עשוי להישאר. אפשר לנסות שוב.")

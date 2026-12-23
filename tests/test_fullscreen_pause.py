@@ -77,6 +77,15 @@ class FullscreenPauseTest(unittest.TestCase):
         self.app.recorder.start.assert_not_called()
         self.app.tray.notify.assert_not_called()
 
+    def test_stalled_input_is_finalized_instead_of_waiting_for_the_cap(self):
+        self.detect.return_value = False
+        self.app._state = main.State.RECORDING
+        self.app.recorder.recording = True
+        self.app.recorder.interrupted.return_value = True
+        with patch.object(self.app, "_stop_and_transcribe") as stop:
+            self.app._resource_poll()
+            stop.assert_called_once_with(background=False)
+
     def test_unloaded_model_still_resumes_shortcut_without_loading(self):
         self.app._resource_poll()
         self.app.transcriber.is_loaded.return_value = False

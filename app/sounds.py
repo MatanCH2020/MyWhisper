@@ -29,7 +29,7 @@ def configure(enabled: bool = True, volume: float = 0.35):
 def _load(name):
     if name in _cache:
         return _cache[name]
-    path = data_dir() / "sounds" / f"{name}.wav" if IS_MAC else ASSETS / f"{name}.wav"
+    path = data_dir() / "sounds" / f"{name}.wav"
     if not path.exists():
         path = ASSETS / f"{name}.wav"
     data = None
@@ -77,13 +77,15 @@ def play(name):
 
 
 def import_sound(name: str, src_path: str) -> bool:
-    """Convert any audio file (wav/mp3/m4a/...) into assets/<name>.wav.
+    """Convert any audio file (wav/mp3/m4a/...) into the per-user sounds subdirectory.
 
     Returns True on success. Reloads the cache so the new sound is used at once.
     """
     import av  # ships with faster-whisper
 
-    target = data_dir() / "sounds" if IS_MAC else ASSETS
+    if name not in ("start", "stop"):
+        return False
+    target = data_dir() / "sounds"
     dst = target / f"{name}.wav"
     try:
         target.mkdir(parents=True, exist_ok=True)
@@ -106,7 +108,7 @@ def import_sound(name: str, src_path: str) -> bool:
         _cache.pop(name, None)  # force reload on next play
         return True
     except Exception as e:
-        log.error("import_sound failed: %s", e)
+        log.error("import_sound failed (%s)", type(e).__name__)
         return False
 
 
@@ -121,6 +123,24 @@ def stop_recording():
 def done():
     # No extra sound; the paste itself is the confirmation.
     pass
+
+
+def paste_withheld():
+    """One soft tone for a known pre-dispatch stop; honor mute and volume."""
+    if not _enabled or _volume <= 0:
+        return
+    tone = _cache.get("paste_withheld")
+    if tone is None:
+        rate = 44100
+        t = np.arange(int(0.13 * rate), dtype=np.float32) / rate
+        envelope = np.minimum(1.0, t / 0.009) * np.exp(-28 * t)
+        tone = (0.32 * envelope * np.sin(2 * np.pi * 740 * t), rate)
+        _cache["paste_withheld"] = tone
+    audio, rate = tone
+    try:
+        sd.play(audio * _volume, rate)
+    except Exception:
+        pass
 
 
 def error():

@@ -1,60 +1,144 @@
-"""Guard the dictation destination without stealing foreground focus."""
+"""Track destination changes without collecting text or taking focus."""
 import ctypes
+from ctypes import wintypes
 import threading
+
+
+CLIPBOARD_CHANGED = object()
+# Win32 holds a raw function pointer, which does not keep the ctypes thunk
+# alive. Pin it until successful unhook, even if a session loses its owner.
+_LIVE_GUARDS = set()
+_FOREGROUND = 3
+_FOCUS = 0x8005
+_SELECTION = 0x8006
+_NAME_CHANGE = 0x800C
+_PARENT_CHANGE = 0x800F
+_DOCUMENT_LOAD = 0x0105  # EVENT_OBJECT_DOCUMENTLOADCOMPLETE (IA2)
+_WIN_EVENT = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+    None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND, wintypes.LONG,
+    wintypes.LONG, wintypes.DWORD, wintypes.DWORD)
+
+
+class _ThreadInfo(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("active", wintypes.HWND), ("focus", wintypes.HWND),
+                ("capture", wintypes.HWND), ("menu", wintypes.HWND),
+                ("move", wintypes.HWND), ("caret", wintypes.HWND),
+                ("rect", wintypes.RECT)]
 
 
 def foreground_window():
     try:
         user = ctypes.WinDLL("user32")
-        user.GetForegroundWindow.restype = ctypes.c_void_p
+        user.GetForegroundWindow.restype = wintypes.HWND
         return user.GetForegroundWindow() or 0
     except (AttributeError, OSError):
         return 0
 
 
 def same_destination(destination):
-    # An unknown/lost destination must never receive synthetic Ctrl+V.
     return bool(destination) and foreground_window() == destination
 
 
-class DestinationGuard:
-    """Observe foreground changes on the Qt/Windows message-loop thread.
+def _focus(user, window):
+    """Thread and focused child HWND. Never read the window title or editor."""
+    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.c_void_p)
+    user.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user.GetGUIThreadInfo.argtypes = (wintypes.DWORD, ctypes.POINTER(_ThreadInfo))
+    user.GetGUIThreadInfo.restype = wintypes.BOOL
+    thread = user.GetWindowThreadProcessId(window, None)
+    info = _ThreadInfo(cbSize=ctypes.sizeof(_ThreadInfo))
+    if (thread and user.GetGUIThreadInfo(thread, ctypes.byref(info))
+            and info.active == window and info.focus and not info.menu):
+        return thread, info.focus
+    return None
 
-    A switch away and back still counts as a change. Keep the callback alive
-    until the GUI thread unhooks it after worker completion.
+
+class DestinationGuard:
+    """Start and unhook on Qt's thread. The worker can re-check focus directly.
+
+    A reused widget may keep its HWND. Invalidate on accessibility focus,
+    selection, document or name changes too, including switch-away-and-back.
+    These signals cannot certify a recipient in an app hiding its navigation.
     """
     def __init__(self):
         self.window = foreground_window()
         self.changed = threading.Event()
-        self._hook = None
+        self._hooks = []
         self._callback = None
+        self._identity = None
+        self._user = None
+
+    def _observe(self, hook, event, hwnd, obj, child, thread, timestamp):
+        if self.changed.is_set():
+            return
+        # Never let an exception cross a native callback boundary.
+        try:
+            if event == _FOREGROUND:
+                if hwnd != self.window:
+                    self.changed.set()
+            elif event == _DOCUMENT_LOAD or not hwnd or hwnd in (self.window, self._identity[1]):
+                self.changed.set()
+            elif self._user.IsChild(self.window, hwnd):
+                self.changed.set()
+        except Exception:
+            self.changed.set()
 
     def start(self):
-        try:
-            user = ctypes.WinDLL("user32")
-            callback_type = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_ulong,
-                                               ctypes.c_void_p, ctypes.c_long, ctypes.c_long,
-                                               ctypes.c_ulong, ctypes.c_ulong)
-            self._callback = callback_type(
-                lambda hook, event, hwnd, obj, child, thread, timestamp:
-                self.changed.set() if hwnd != self.window else None)
-            user.SetWinEventHook.argtypes = [ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p,
-                                            callback_type, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
-            user.SetWinEventHook.restype = ctypes.c_void_p
-            self._hook = user.SetWinEventHook(3, 3, None, self._callback, 0, 0, 0)
-            if not self._hook:
-                self.changed.set()
-        except (AttributeError, OSError):
+        if not self.window or self._hooks:
             self.changed.set()
+            return self
+        try:
+            self._user = user = ctypes.WinDLL("user32")
+            self._identity = _focus(user, self.window)
+            if not self._identity:
+                self.changed.set()
+                return self
+            thread, _ = self._identity
+            user.IsChild.argtypes = (wintypes.HWND, wintypes.HWND)
+            user.IsChild.restype = wintypes.BOOL
+            user.SetWinEventHook.argtypes = (wintypes.DWORD, wintypes.DWORD,
+                                            wintypes.HANDLE, _WIN_EVENT,
+                                            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD)
+            user.SetWinEventHook.restype = wintypes.HANDLE
+            self._callback = _WIN_EVENT(self._observe)
+            # Keep global events limited to foreground. All other subscriptions
+            # target only the editor's GUI thread for this single recording.
+            for lo, hi, tid in ((_FOREGROUND, _FOREGROUND, 0),
+                                (_FOCUS, _SELECTION + 3, thread),
+                                (_NAME_CHANGE, _NAME_CHANGE, thread),
+                                (_PARENT_CHANGE, _PARENT_CHANGE, thread),
+                                (_DOCUMENT_LOAD, _DOCUMENT_LOAD, thread)):
+                handle = user.SetWinEventHook(lo, hi, None, self._callback, 0, tid, 0)
+                if not handle:
+                    self.changed.set()
+                    self.close()
+                    break
+                _LIVE_GUARDS.add(self)
+                self._hooks.append(handle)
+            if not self.unchanged():
+                self.changed.set()
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            self.changed.set()
+            self.close()
         return self
 
     def unchanged(self):
-        return bool(self._hook) and not self.changed.is_set() and same_destination(self.window)
+        try:
+            return (bool(self._hooks) and same_destination(self.window)
+                    and _focus(self._user, self.window) == self._identity
+                    and not self.changed.is_set())
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            return False
 
     def close(self):
-        if self._hook:
-            user = ctypes.WinDLL("user32")
-            user.UnhookWinEvent.argtypes = [ctypes.c_void_p]
-            user.UnhookWinEvent(self._hook)
-            self._hook = None
-        self._callback = None
+        self.changed.set()
+        if self._hooks:
+            self._user.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+            self._user.UnhookWinEvent.restype = wintypes.BOOL
+            for handle in self._hooks[:]:
+                if self._user.UnhookWinEvent(handle):
+                    self._hooks.remove(handle)
+        if not self._hooks:
+            _LIVE_GUARDS.discard(self)
+            self._callback = None

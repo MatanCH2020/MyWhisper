@@ -31,7 +31,8 @@ class DictionaryPageMixin:
             self._scan_panel = scan
             explanation = QLabel("סריקה לפי המשפט המלא: תיקון כתיב בעברית וכתיבת מונחים לועזיים באנגלית. "
                 "תיקונים עקביים יילמדו להכתבות הבאות; תיקוני הקשר יישארו במשפט בלבד. "
-                "לחיצה תשלח את היסטוריית התמלולים ל־OpenAI דרך החשבון והמודל שבחרת. "
+                "לחיצה תשלח ל־OpenAI את התמלולים השמורים, למעט תמלולים חלקיים, "
+                "ועד 100 מונחים מהמילון באנגלית דרך החשבון והמודל שבחרת. "
                 "הסריקה ידנית ומשתמשת במכסת החשבון; האודיו והיסטוריית ההעתקות אינם נשלחים.")
             explanation.setWordWrap(True)
             explanation.setObjectName("cardtext")
@@ -138,6 +139,18 @@ class DictionaryPageMixin:
             self._on_scan_result(report, notify=False, refresh=False)
         return w
 
+    def _refresh_scan_after_clear(self, cleared):
+        report = {} if cleared else self.ui.history_scan_report()
+        if report:
+            self._on_scan_result(report, notify=False, refresh=False)
+            return
+        self._scan_report = {}
+        self._scan_has_result = False
+        self._scan_summary.hide()
+        self._scan_activity.clear()
+        self._scan_note.clear()
+        self._refresh_scan_controls()
+
     def _refresh_scan_controls(self, status=None):
         if not self.ui.cloud_supported:
             return
@@ -168,7 +181,7 @@ class DictionaryPageMixin:
         self._scan_undo.setToolTip("מבטל את הסריקה האחרונה שנשמרה, תוך שמירת עריכות חדשות."
                                    if can_undo else "אין תיקוני סריקה שמורים שניתן לבטל.")
         if not self._scan_busy and not getattr(self, "_scan_has_result", False):
-            self._scan_status.setText("מוכן לסריקת כל היסטוריית התמלולים. המקור יישמר ואפשר לבטל את השינויים."
+            self._scan_status.setText("מוכן לסריקת היסטוריית התמלולים, למעט תמלולים חלקיים. המקור יישמר ואפשר לבטל את השינויים."
                                       if ready else "להפעלת הסריקה, חבר חשבון והפעל עריכת טקסט בהגדרות.")
 
     def _start_history_scan(self):
@@ -222,7 +235,7 @@ class DictionaryPageMixin:
         waiting = int(time.monotonic() - self._scan_phase_started)
         checked, total = state.get("checked", 0), state.get("total", 0)
         if self._scan_cancelling:
-            title = "מבטל סריקה… לא יוחלו תיקונים מהסריקה הזו."
+            title = "מבטל סריקה… ייתכן שחלק מהתמלולים כבר נשלחו."
         else:
             title = {"preparing": "מכין את היסטוריית התמלולים לבדיקה…",
                      "analyzing": f"ממתין לתשובת ChatGPT — קבוצה {state.get('batch', 0)} מתוך {state.get('batches', 0)}",
@@ -272,9 +285,9 @@ class DictionaryPageMixin:
             text = f"השינויים בוטלו — שוחזרו {corrected} תמלולים."
             note = "תוספות הסריקה הוסרו מהמילון; עריכות חדשות נשמרו."
         else:
-            text = {"cancelled": "הסריקה בוטלה. לא נשמרו שינויים.",
+            text = {"cancelled": "הסריקה בוטלה. לא נשמרו שינויים. ייתכן שחלק מהתמלולים כבר נשלחו.",
                     "disabled": "העריכה בענן כבויה. לא נשמרו שינויים.",
-                    "empty": "אין היסטוריה לסריקה או שינויים לביטול.",
+                    "empty": "אין רשומות מתאימות לסריקה או שינויים לביטול.",
                     "busy": "כבר מתבצעת סריקה. יש להמתין לסיום.",
                     "timeout": "הסריקה חרגה מזמן ההמתנה. לא נשמרו שינויים; אפשר לנסות שוב.",
                     "quota": "מכסת החשבון אינה זמינה. לא נשמרו שינויים; בדוק ניהול שימוש.",

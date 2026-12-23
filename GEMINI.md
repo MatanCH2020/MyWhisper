@@ -11,7 +11,7 @@ This file provides guidance to Google Gemini / Antigravity when working with cod
 - **ML Engine**: `faster-whisper` (CTranslate2 backend) with `ivrit-ai/whisper-large-v3-turbo-ct2` Hebrew model
 - **GPU**: NVIDIA CUDA (float16), with automatic CPU fallback (int8, greedy)
 - **Target OS**: Windows 10/11
-- **Current Version**: 1.10.0 (`app/version.py`)
+- **Current version** is read from app/version.py.
 
 ---
 
@@ -69,7 +69,7 @@ No linter is configured. Runtime logs go to `mywhisper.log` (UTF-8, rotating 1MB
 | `sounds.py` | **Audio feedback.** Plays start/stop/error chimes from `app/assets/` WAV files via `sounddevice`. `import_sound()` converts external audio via PyAV (`av`). |
 | `fullscreen.py` | **Fullscreen detection.** `foreground_is_fullscreen()` queries Win32 APIs to detect if a fullscreen app (game/video) is in foreground, enabling resource release. |
 | `applog.py` | **Logging setup.** `RotatingFileHandler` (1MB × 2 backups) to `mywhisper.log`, plus UTF-8 stdout reconfiguration to prevent Windows charmap crashes with Hebrew. |
-| `version.py` | **Version string.** `__version__ = "1.10.0"`. Single source of truth. |
+| version.py | Single source of the application version. |
 
 ### Developer / Build Tools (`app/`)
 
@@ -92,7 +92,7 @@ No linter is configured. Runtime logs go to `mywhisper.log` (UTF-8, rotating 1MB
 | `uninstall.ps1` | Uninstaller: kills processes, removes shortcuts and install folder |
 | `install_autostart.ps1` | Adds shortcut to Windows Startup folder for auto-launch on login |
 | `run_mywishper.vbs` | Silent VBS launcher: parses `pyvenv.cfg`, sets `__PYVENV_LAUNCHER__`, runs as single process |
-| `update.ps1` | In-place updater: kills instance, `git pull`, re-runs setup, restarts |
+| update.ps1 | Legacy entry point into the release-tag updater with backup and rollback. See RELEASING.md. |
 | `MyWhisper-Setup.cmd` | Double-click batch installer invoking `install.ps1` |
 
 ### Tests (`tests/`)

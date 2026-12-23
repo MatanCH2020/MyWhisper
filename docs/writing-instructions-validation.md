@@ -44,6 +44,11 @@ The report contains only these synthetic inputs/outputs. Fragment and emoji-pres
 checks are coarse; read the output to assess meaning and distribution. Do not treat
 a passing sample as proof that every spoken instruction will be followed.
 
+The amount/quantities and appointment fixtures additionally check which values
+belong to each unit and which time is negated. Run the offline regression
+controls without account access: `python -m unittest tests.test_benchmark_chatgpt`.
+Unrecognized paraphrases may still require manual review.
+
 ## WhatsApp formatting — 1.16.5
 
 Validated on 2026-10-31 using the same account-selected `gpt-5.6-luna` and synthetic

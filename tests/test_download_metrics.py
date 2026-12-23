@@ -12,6 +12,21 @@ metrics = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(metrics)
 
 
+class CadenceTest(unittest.TestCase):
+    def test_gap_between_confirmed_runs_is_not_a_zero_download_hour(self):
+        from datetime import datetime
+        spec = importlib.util.spec_from_file_location("cadence", ROOT / "scripts/check_metrics_cadence.py")
+        cadence = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cadence)
+        now = datetime.fromisoformat("2026-01-01T14:00:00Z")
+        self.assertIsNone(cadence.summarize([], now)["long_gaps"])
+        rows = [dict(startedAt=f"2026-01-01T{h}:00:00Z", headBranch="main", conclusion=state)
+                for h, state in [(13, "success"), (12, "failure"), (10, "success")]]
+        self.assertEqual(cadence.summarize(rows, now), {
+            "samples": 2, "latest_utc": "2026-01-01T13:00:00+00:00", "age_minutes": 60,
+            "long_gaps": 1, "max_gap_minutes": 180})
+
+
 class Response:
     status = 200
     def __init__(self, body):

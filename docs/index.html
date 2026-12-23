@@ -802,10 +802,10 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
 
     <div class="stage">
       <div class="halo" aria-hidden="true"></div>
-      <img class="overlay-float" src="app-overlay.png?v=1.16.6" alt="מחוון ההקלטה הצף">
+      <img class="overlay-float" src="app-overlay.png?v=1.17.0" alt="מחוון ההקלטה הצף">
       <div class="window">
         <div class="winbar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span>MyWhisper — Matan Digital</span></div>
-        <img class="shot" src="app-history-dark.png?v=1.16.6" alt="חלון ההיסטוריה של MyWhisper עם תמלולים בעברית">
+        <img class="shot" src="app-history-dark.png?v=1.17.0" alt="חלון ההיסטוריה של MyWhisper עם תמלולים בעברית">
       </div>
     </div>
   </div>
@@ -837,15 +837,15 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
       <h3 id="windows-install-title">Windows</h3>
       <p>מיקרופון וכרטיס NVIDIA מומלץ. ללא NVIDIA התמלול פועל על המעבד, במהירות נמוכה יותר.</p>
       <div class="cta-row"><a class="btn btn-primary" href="https://github.com/MatanCH2020/MyWhisper/releases/latest/download/MyWhisper-Setup.cmd">הורדת מתקין ל־Windows</a><a class="btn btn-ghost" href="https://github.com/MatanCH2020/MyWhisper#readme">מדריך Windows</a></div>
-      <p>אפשר גם להתקין בפקודה: פותחים PowerShell, מדביקים ומקישים Enter.</p>
+      <p>ניתן להוריד גם באמצעות PowerShell. הפקודה שומרת את המתקין בתיקייה הנוכחית.</p>
 <div class="cmd">
         <span class="pr">PS&gt;</span>
-        <span id="cmd-text">irm https://raw.githubusercontent.com/MatanCH2020/MyWhisper/main/scripts/install.ps1 | iex</span>
+        <span id="cmd-text">Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/MatanCH2020/MyWhisper/releases/latest/download/MyWhisper-Setup.cmd' -OutFile .\MyWhisper-Setup.cmd</span>
         <button id="copy-btn" type="button">העתק</button>
       </div>
-      <p class="platform-note">לפתיחת PowerShell: קליק ימני על Start ← Terminal או Windows PowerShell. המתקין מסדר את Python והתלויות.</p>
+      <p class="platform-note">ודאו שהקובץ הגיע מההפצה הרשמית ובדקו את ערך <bdi>SHA-256</bdi> מול דף ההפצה לפני הפעלתו.</p>
       <p>קיצור תמלול: <kbd dir="ltr">Ctrl + Space</kbd>. עריכת ChatGPT זמינה ב־Windows בלבד, וכבויה כברירת מחדל.</p>
-      <p class="platform-note">לעדכון מתוך האפליקציה פותחים „הגדרות”, בוחרים „עזרה ועדכונים” ולוחצים על „בדוק עדכונים”. <a href="#updates">מה חדש בגרסה היציבה</a></p>
+      <p class="platform-note">לעדכון מתוך האפליקציה פותחים „הגדרות”, בוחרים „עזרה ועדכונים” ולוחצים על „בדוק עדכונים”. <a href="#updates">מה חדש ב־Windows</a></p>
     </article>
     </div>
     <details class="windows-flow"><summary>מה קורה בהתקנת Windows?</summary>
@@ -931,7 +931,7 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
       <div class="pt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>המודל מקבל את המילה כרמז ומפיק אותה נכון מראש</span></div>
       <div class="pt"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg><span>מילים באנגלית נשארות LTR בתוך העברית — בלי בלגן כיווניות</span></div>
     </div>
-    <div class="media"><img class="shot" src="app-dictionary-dark.png?v=1.16.6" alt="מילון התיקונים הנלמדים של MyWhisper"></div>
+    <div class="media"><img class="shot" src="app-dictionary-dark.png?v=1.17.0" alt="מילון התיקונים הנלמדים של MyWhisper"></div>
   </div>
 </section>
 
@@ -940,28 +940,33 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
     <div>
       <span class="eyebrow" style="text-align:right">תמלולים והעתקות</span>
       <h2>תמלולים, טקסטים ותמונות במקום אחד.</h2>
-      <p>פתחו עם <bdi>Ctrl+`</bdi> ב־Windows או <bdi>Control+Option+V</bdi> ב־Mac, מכפתור העתקות או מתפריט הסמל. ב־Windows 1.15.1 הרשימה מציגה תוכן בלבד, ללא תאריך ושעה, עם תמונות גדולות וטקסט קריא. התצוגה המלאה כוללת הרחבה, גודל מקורי 100% והתאמה לחלון.</p><p>ב־Windows הקיצור מחזיר חלון מכוסה או ממוזער לחזית ושומר את החיפוש והבחירה; כשהחלון כבר פעיל הוא נסגר. Esc חוזר מהרחבה לרשימה, ואז סוגר. מסננים, מועדפים, השהיית שמירה וביטול מחיקה נשארים זמינים. חיפוש תמונות לפי שם ותאריך, ללא זיהוי טקסט בתמונה. סימוני פרטיות ממשיכים לחסום שמירה.</p>
-      <p>כל תמלול נשמר לפני ההדבקה, גם אם חלון היעד השתנה. תמלולים קיימים מיובאים פעם אחת ללא כפילויות. כפתור ההעתקה, Enter או לחיצה כפולה מחזירים את הפריט ללוח. Esc סוגר את החלון.</p>
+      <p>פתחו עם <bdi>Ctrl+`</bdi> ב־Windows או <bdi>Control+Option+V</bdi> ב־Mac, מכפתור העתקות או מתפריט הסמל. ב־Windows הרשימה מציגה תוכן בלבד, ללא תאריך ושעה, עם תמונות גדולות וטקסט קריא. התצוגה המלאה כוללת הרחבה, גודל מקורי 100% והתאמה לחלון.</p><p>ב־Windows הקיצור פותח את הרשימה בפריט האחרון ומנקה את החיפוש. כשהחלון כבר פעיל הוא נסגר. Esc חוזר מהרחבה לרשימה, ואז סוגר. מסננים, מועדפים, השהיית שמירה וביטול מחיקה נשארים זמינים. חיפוש תמונות לפי שם ותאריך, ללא זיהוי טקסט בתמונה. סימוני פרטיות ממשיכים לחסום שמירה.</p>
+      <p>האפליקציה מנסה לשמור תמלול לפני ההדבקה ומתריעה כשלא ניתן לאמת את היעד. אל תחליפו שיחה במהלך הכתבה ועיבוד, כי יישומים מסוימים אינם מאותתים על השינוי. תמלולים קיימים מיובאים פעם אחת ללא כפילויות. כפתור ההעתקה, Enter או לחיצה כפולה מחזירים את הפריט ללוח. Esc סוגר את החלון.</p>
       <p>התקנות חדשות משתמשות במודל ivrit.ai Large v3 המלא; בחירת מודל קיימת נשמרת בשדרוג. השהיית מעקב ההעתקות אינה עוצרת שמירת תמלולים.</p>
     </div>
-    <div class="media"><img class="shot" src="app-clipboard-dark.png?v=1.16.6" alt="חלון העתקות נקי עם תמונות גדולות ותצוגה מלאה"></div>
+    <div class="media"><img class="shot" src="app-clipboard-dark.png?v=1.17.0" alt="חלון העתקות נקי עם תמונות גדולות ותצוגה מלאה"></div>
   </div>
 </section>
 
 <!-- release:start -->
-<section id="updates" data-release-version="1.16.6">
+<section id="updates" data-release-version="1.17.0">
   <div class="wrap">
     <span class="eyebrow">מה חדש</span>
-    <h2 class="h2">גרסת Windows היציבה: <bdi>v1.16.6</bdi></h2>
-    <p class="sub">העדכונים האחרונים מתוך יומן השינויים של התוכנה.</p>
+    <h2 class="h2">שינויים ב־Windows <bdi>v1.17.0</bdi></h2>
+    <p class="sub">ההורדה מובילה לגרסה היציבה האחרונה שפורסמה ב־GitHub.</p>
     <div class="release-notes">
       <ul>
-        <li><strong>שאלות בהכתבה לענן.</strong> עורך הטקסט מונחה לשמור על השאלה ששאלתם, גם בפנייה ישירה ובלי סימן שאלה בתמלול. אם הכתבתם גם תשובה, היא נשמרת כחלק מהטקסט. אפשר עדיין לבקש שינוי בניסוח או תרגום של השאלה.</li>
+        <li><strong>חלונית הכתבה.</strong> בחרו פס שקט, קפסולת קול או סטודיו אודיו בהגדרות מראה וצלילים. כשכמעט אין קול, מופיע חיווי כבר בזמן ההקלטה.</li>
+        <li><strong>קלט שנקטע.</strong> במקרה של קטיעה מזוהה, התוכנה מנסה לשמור תמלול חלקי לבדיקה מקומית, ללא הדבקה או עריכת ענן.</li>
+        <li><strong>הדבקה ולוח.</strong> התוכנה בודקת שינויים ביעד ובלוח לפני ההדבקה. הקיצור מציג את הפריטים החדשים. לחיצה מהירה על Enter מתייחסת לחיפוש הנוכחי.</li>
+        <li><strong>פרטיות ותמלולים.</strong> נוספו סינון פרטי גישה נפוצים, שיפור ביטול סריקה וניקוי נתוני הסריקה במחיקת ההיסטוריה. היסטוריית הלוח נשארת נפרדת. קישורים וכתובות דוא״ל נשמרים רציפים בתיקוני טקסט.</li>
+        <li><strong>הכתבות ארוכות ב־Windows.</strong> כשהקלטה נמשכת לפחות 30 שניות וזיהוי הדיבור פעיל, התוכנה מחלקת אותה למקטעים לפי הפסקות בדיבור. בכרטיס מסך תואם היא מתמללת עד שלושה מקטעים יחד. עריכת ChatGPT מקבלת את הטקסט השלם פעם אחת, אם הפעלתם אותה.</li>
+        <li><strong>התאוששות ממחסור בזיכרון.</strong> התוכנה מנסה לצמצם את צריכת הזיכרון לפני מעבר למעבד הרגיל. אם התמלול עבר למעבד, תופיע התראה גם באמצע יום העבודה. אחרי שתי דקות התוכנה תנסה לחזור לכרטיס המסך בתחילת ההכתבה הבאה.</li>
       </ul>
     </div>
     <div class="cta-row">
-      <a class="btn btn-lg btn-primary" href="https://github.com/MatanCH2020/MyWhisper/releases/download/v1.16.6/MyWhisper-Setup.cmd">הורדת המתקין</a>
-      <a class="btn btn-lg btn-ghost" href="https://github.com/MatanCH2020/MyWhisper/releases/tag/v1.16.6">כל פרטי הגרסה</a>
+      <a class="btn btn-lg btn-primary" href="https://github.com/MatanCH2020/MyWhisper/releases/latest/download/MyWhisper-Setup.cmd">הורדת המתקין</a>
+      <a class="btn btn-lg btn-ghost" href="https://github.com/MatanCH2020/MyWhisper/releases/latest">פרטי הגרסה שפורסמה</a>
     </div>
   </div>
 </section>

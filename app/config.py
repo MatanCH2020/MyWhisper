@@ -1,4 +1,5 @@
 """Load and access Mywishper configuration from config.json."""
+import hud_themes
 import json
 import logging
 import math
@@ -43,6 +44,7 @@ DEFAULTS = {
     "highlight_unknown": True,
     "bidi_isolate": True,
     "theme": "dark",
+    "hud_theme": hud_themes.DEFAULT,
     "restart_after_update": True,    # Windows updater; independent of login startup
     # Sign-in alone never opts a user into sending dictated text to OpenAI.
     "chatgpt_enabled": False,
@@ -62,6 +64,7 @@ _CHOICES = {
     "chatgpt_browser": {"system", "chrome", "edge", "firefox", "brave", "opera", "vivaldi"},
     "backend": {"faster-whisper", "mlx"},
     "device": {"cuda", "cpu", "auto", "metal"}, "theme": {"dark", "light"},
+    "hud_theme": set(hud_themes.THEMES),
     "compute_type": {"default", "auto", "int8", "int8_float16", "int8_float32",
                      "int8_bfloat16", "int16", "float16", "bfloat16", "float32"},
 }

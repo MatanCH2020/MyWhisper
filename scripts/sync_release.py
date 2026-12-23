@@ -89,16 +89,16 @@ def main():
     section = f'''<section id="updates" data-release-version="{version}">
   <div class="wrap">
     <span class="eyebrow">מה חדש</span>
-    <h2 class="h2">גרסת Windows היציבה: <bdi>{tag}</bdi></h2>
-    <p class="sub">העדכונים האחרונים מתוך יומן השינויים של התוכנה.</p>
+    <h2 class="h2">שינויים ב־Windows <bdi>{tag}</bdi></h2>
+    <p class="sub">ההורדה מובילה לגרסה היציבה האחרונה שפורסמה ב־GitHub.</p>
     <div class="release-notes">
       <ul>
 {chr(10).join(items)}
       </ul>
     </div>
     <div class="cta-row">
-      <a class="btn btn-lg btn-primary" href="{REPO}/releases/download/{tag}/MyWhisper-Setup.cmd">הורדת המתקין</a>
-      <a class="btn btn-lg btn-ghost" href="{REPO}/releases/tag/{tag}">כל פרטי הגרסה</a>
+      <a class="btn btn-lg btn-primary" href="{REPO}/releases/latest/download/MyWhisper-Setup.cmd">הורדת המתקין</a>
+      <a class="btn btn-lg btn-ghost" href="{REPO}/releases/latest">פרטי הגרסה שפורסמה</a>
     </div>
   </div>
 </section>'''
@@ -108,7 +108,7 @@ def main():
     updated = replace_block(original, "release", section)
     updated = re.sub(r'(src="app-[^"?]+\.png)(?:\?v=[^" ]+)?"',
                      lambda m: f'{m[1]}?v={version}"', updated)
-    public_version = f"**גרסה נוכחית: [{tag}]({REPO}/releases/tag/{tag})** · [היסטוריית העדכונים](CHANGELOG.md)"
+    public_version = f"**גרסת הקוד {tag}** · [הגרסה היציבה שפורסמה]({REPO}/releases/latest) · [היסטוריית העדכונים](CHANGELOG.md)"
     stale = []
     for path, new in ((homepage, updated), (readme, replace_block(readme.read_text(encoding="utf-8"),
                                                                 "release-version", public_version))):

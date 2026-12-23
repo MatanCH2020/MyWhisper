@@ -81,6 +81,35 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(corrections.list_corrections(), {})
         self.assertEqual(corrections.english_terms(), [])
 
+    def test_scan_never_projects_partial_text_or_learns_from_it(self):
+        history.add("מונח חלקי לבדיקה: פייתון", partial=True)
+        partial = history.load()[0]
+        _, scanner = self.setup_scanner(lambda request: httpx.Response(200, content=completed(
+            json.dumps({"changes": [proposal(self.key), proposal(partial["id"], "פייתון", "Python")]}))))
+        result = scanner.scan("gpt-6-luna")
+        self.assertEqual((result.status, result.total, result.scanned, result.corrected, result.learned),
+                         ("completed", 1, 1, 1, 1))
+        self.assertEqual(len(self.requests), 1)
+        payload = json.dumps(self.requests, ensure_ascii=False)
+        self.assertIn(self.key, payload)
+        self.assertNotIn(partial["id"], payload)
+        self.assertNotIn(partial["text"], payload)
+        self.assertEqual(history.load()[0], partial)
+        self.assertEqual(corrections.list_corrections(), {"גיטהאב": "GitHub"})
+        self.assertEqual(corrections.english_terms(), ["GitHub"])
+
+    def test_all_partial_history_skips_cloud_and_learning(self):
+        history.clear()
+        history.add("מילים ששוחזרו", partial=True)
+        before = history.load()
+        _, scanner = self.setup_scanner()
+        result = scanner.scan("gpt-6-luna")
+        self.assertEqual((result.status, result.total, result.scanned), ("empty", 0, 0))
+        self.assertEqual(self.requests, [])
+        self.assertEqual(history.load(), before)
+        self.assertEqual(corrections.list_corrections(), {})
+        self.assertEqual(corrections.english_terms(), [])
+
     def test_existing_manual_rule_wins(self):
         corrections.add_correction("גיטהאב", "manual")
         _, scanner = self.setup_scanner()
@@ -249,6 +278,97 @@ class ScannerTests(unittest.TestCase):
         result = scanner.scan("gpt-6-luna", ticket=ticket)
         self.assertEqual(result.status, "cancelled")
         self.assertEqual(self.requests, [])
+
+    def test_cancel_while_preparing_or_analyzing_prevents_submission(self):
+        for phase in ("preparing", "analyzing", "saving"):
+            with self.subTest(phase=phase):
+                _, scanner = self.setup_scanner()
+                original = history.load()
+                def update(state):
+                    if state["phase"] == phase:
+                        scanner.cancel()
+                result = scanner.scan("gpt-6-luna", detail=update)
+                self.assertEqual(result.status, "cancelled")
+                self.assertEqual(len(self.requests), 1 if phase == "saving" else 0)
+                self.assertEqual(history.load(), original)
+                self.assertFalse(scanner.can_undo())
+
+    def test_cancel_during_refresh_does_not_enqueue_a_request(self):
+        auth, scanner = self.setup_scanner()
+        def refresh(timeout):
+            scanner.cancel()
+            return "synthetic"
+        with patch.object(auth, "ensure_access", side_effect=refresh), \
+                patch.object(scanner.editor.http, "submit", wraps=scanner.editor.http.submit) as submit:
+            result = scanner.scan("gpt-6-luna")
+        self.assertEqual(result.status, "cancelled")
+        submit.assert_not_called()
+        self.assertEqual(self.requests, [])
+
+    def test_newly_enabled_account_cannot_receive_old_scan(self):
+        auth, scanner = self.setup_scanner()
+        edit = scanner.editor.edit
+        def switch(*args, **kwargs):
+            connected(auth, key="b", token="synthetic-b")
+            auth.select("b")
+            auth.set_enabled(True)
+            return edit(*args, **kwargs)
+        with patch.object(scanner.editor, "edit", side_effect=switch):
+            result = scanner.scan("gpt-6-luna")
+        self.assertEqual(result.status, "cancelled")
+        self.assertEqual(self.requests, [])
+
+    def test_cancel_when_forming_payload_stops_transport(self):
+        _, scanner = self.setup_scanner()
+        build = scanner.editor._payload
+        def cancel_before_send(text, model):
+            scanner.cancel()
+            return build(text, model)
+        with patch.object(scanner.editor, "_payload", side_effect=cancel_before_send):
+            self.assertEqual(scanner.scan("gpt-6-luna").status, "cancelled")
+        self.assertEqual(self.requests, [])
+        self.assertFalse(scanner.can_undo())
+
+    def test_clear_removes_scan_data_across_restart_and_invalidates_queued_jobs(self):
+        auth, scanner = self.setup_scanner()
+        scanner.scan("gpt-6-luna")
+        self.assertTrue(scanner.can_undo())
+        self.assertTrue(scanner.report()["details"])
+        ticket = scanner.prepare()
+        self.assertTrue(scanner.clear_history())
+        self.assertFalse(scanner.can_undo())
+        self.assertEqual(scanner.scan("gpt-6-luna", ticket=ticket).status, "cancelled")
+        self.assertEqual(len(self.requests), 1)
+        restarted = HistoryScanner(auth, scanner.editor.http)
+        self.assertEqual(history.load(), [])
+        self.assertFalse(restarted.can_undo())
+        self.assertEqual(restarted.report(), {})
+        self.assertEqual(corrections.english_terms(), ["GitHub"])
+        self.assertEqual(corrections.apply("גיטהאב"), "GitHub")
+
+    def test_clear_is_serialized_and_primary_write_failure_keeps_scan_data(self):
+        _, scanner = self.setup_scanner()
+        scanner.scan("gpt-6-luna")
+        with scanner._run_lock:
+            self.assertFalse(scanner.clear_history())
+        with patch.object(history, "_write", return_value=False):
+            self.assertFalse(scanner.clear_history())
+        self.assertTrue(history.load())
+        self.assertTrue(scanner.can_undo())
+        self.assertTrue(scanner.report()["details"])
+
+    def test_clear_reports_incomplete_cleanup_and_can_retry_with_empty_history(self):
+        from safe_json import atomic_save
+        _, scanner = self.setup_scanner()
+        scanner.scan("gpt-6-luna")
+        with patch("history_scanner.atomic_save", side_effect=lambda path, value:
+                   False if path == scanner.undo_path else atomic_save(path, value)):
+            self.assertFalse(scanner.clear_history())
+        self.assertEqual(history.load(), [])
+        self.assertTrue(scanner.can_undo())
+        self.assertEqual(scanner.report(), {})
+        self.assertTrue(scanner.clear_history())
+        self.assertFalse(scanner.can_undo())
 
     def test_no_changes_and_rejected_only_have_distinct_persistent_results(self):
         _, scanner = self.setup_scanner(lambda request: httpx.Response(200, content=completed('{"changes":[]}')))

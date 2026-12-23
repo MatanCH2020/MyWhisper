@@ -50,6 +50,13 @@ def prepare(root, tag=None):
     return _prepare_release(root, tag)[0]
 
 
+def _release_commit(root, tag, expected=None):
+    target = _git(root, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
+    if not re.fullmatch(r"[0-9a-f]{40}", target) or (expected is not None and target != expected):
+        raise RuntimeError("Release commit does not match the installer")
+    return target
+
+
 def _prepare_release(root, tag):
     root = Path(root).resolve()
     _clean(root)
@@ -64,19 +71,20 @@ def _prepare_release(root, tag):
     if not match:
         raise ValueError("Invalid release tag")
     _git(root, "fetch", "--no-tags", "origin", f"refs/tags/{tag}:refs/tags/{tag}")
-    version_source = _git(root, "show", f"{tag}:app/version.py")
+    target = _release_commit(root, tag)
+    version_source = _git(root, "show", f"{target}:app/version.py")
     if not re.search(r'__version__\s*=\s*[\'\"]' + re.escape(match[1]) + r'[\'\"]', version_source):
         raise RuntimeError("Release tag and application version disagree")
     # Validate the target's smoke check and backup capacity before shutdown.
-    _git(root, "cat-file", "-e", f"{tag}:scripts/verify_install.py")
+    _git(root, "cat-file", "-e", f"{target}:scripts/verify_install.py")
     env = _child(root, root / ".venv")
     required = sum(p.stat().st_size for p in env.rglob("*") if p.is_file())
     if shutil.disk_usage(root).free < required * 2 + 2 * 1024**3:
         raise RuntimeError("Not enough free disk space for an environment backup and rollback")
-    return tag, required
+    return tag, required, target
 
 
-def _backup(root, tag=None, copy_file=shutil.copy2):
+def _backup(root, target=None, copy_file=shutil.copy2):
     parent = _child(root, root / ".update-backups")
     backup = _child(root, parent / uuid.uuid4().hex)
     backup.mkdir(parents=True)
@@ -88,8 +96,8 @@ def _backup(root, tag=None, copy_file=shutil.copy2):
         if env.exists():
             shutil.copytree(env, _child(root, backup / ".venv"), copy_function=copy_file)
         state = {"commit": old_ref, "branch": branch}
-        if tag:
-            state["target"] = _git(root, "rev-parse", tag + "^{commit}")
+        if target:
+            state["target"] = target
         (backup / "state.json").write_text(json.dumps(state), encoding="utf-8")
     except Exception:
         # No checkout has taken place. Discard only this incomplete UUID backup.
@@ -100,7 +108,7 @@ def _backup(root, tag=None, copy_file=shutil.copy2):
 
 def prepare_window_update(root, on_percent, tag=None):
     """Report the proportion of environment bytes backed up before shutdown."""
-    tag, total = _prepare_release(root, tag)
+    tag, total, target = _prepare_release(root, tag)
     copied = percent = 0
     on_percent(0)
 
@@ -114,7 +122,7 @@ def prepare_window_update(root, on_percent, tag=None):
             on_percent(percent)
         return result
 
-    backup, _, _ = _backup(root, tag, copy_file)
+    backup, _, _ = _backup(root, target, copy_file)
     on_percent(100)
     return tag, backup.name
 
@@ -148,14 +156,14 @@ def launch_window(root, tag, backup_id):
         raise RuntimeError("Update window could not start")
 
 
-def _prepared_backup(root, tag, backup_id):
+def _prepared_backup(root, target, backup_id):
     if not re.fullmatch(r"[0-9a-f]{32}", backup_id):
         raise ValueError("Invalid backup identifier")
     backup = _child(root, root / ".update-backups" / backup_id)
     state = json.loads((backup / "state.json").read_text(encoding="utf-8"))
     if (state["commit"] != _git(root, "rev-parse", "HEAD")
             or state["branch"] != _git(root, "rev-parse", "--abbrev-ref", "HEAD")
-            or state["target"] != _git(root, "rev-parse", tag + "^{commit}")
+            or state["target"] != target
             or not (backup / "code.zip").is_file() or not (backup / ".venv").is_dir()):
         raise RuntimeError("Installation changed since backup; update cancelled")
     return backup, state["commit"], state["branch"]
@@ -180,16 +188,17 @@ def _restore(root, backup, old_ref, branch):
         shutil.copytree(saved, env)
 
 
-def apply_update(root, tag, *, backup_id=None, progress=lambda stage: None):
+def apply_update(root, tag, *, backup_id=None, expected_commit=None, progress=lambda stage: None):
     """Called only after shutdown. Keep backups on disk for manual recovery too."""
     if not TAG_RE.fullmatch(tag):
         raise ValueError("Invalid release tag")
     root = Path(root).resolve()
     _clean(root)
-    backup, old_ref, branch = (_prepared_backup(root, tag, backup_id) if backup_id else _backup(root))
+    target = _release_commit(root, tag, expected_commit)
+    backup, old_ref, branch = (_prepared_backup(root, target, backup_id) if backup_id else _backup(root))
     try:
         progress("install")
-        _git(root, "checkout", "--detach", tag)
+        _git(root, "checkout", "--detach", target)
         _install(root, progress)
     except Exception as original:
         try:
@@ -289,6 +298,7 @@ def _restart_enabled(root):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag")
+    parser.add_argument("--expected-commit", help="Reviewed release commit embedded in the installer")
     parser.add_argument("--parent-pid", type=int)
     parser.add_argument("--root", type=Path)
     parser.add_argument("--prepared-backup", help="Completed in-app backup identifier")
@@ -307,10 +317,11 @@ def main():
     with _app_guard(), _update_lock(root):
         try:
             if args.prepared_backup:
-                backup = apply_update(root, args.tag, backup_id=args.prepared_backup, progress=progress)
+                backup = apply_update(root, args.tag, backup_id=args.prepared_backup,
+                                      expected_commit=args.expected_commit, progress=progress)
             else:
                 tag = prepare(root, args.tag)
-                backup = apply_update(root, tag)
+                backup = apply_update(root, tag, expected_commit=args.expected_commit)
             if not args.progress:
                 print(f"Update verified. Previous installation backed up at {backup}")
             restart = True

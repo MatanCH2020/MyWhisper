@@ -71,6 +71,27 @@ class UpdaterTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "disagree"):
             updater.prepare(self.root, "v7.7.7")
 
+    def test_release_asset_pin_prevents_substitution_before_backup(self):
+        with patch.object(updater, "_install") as install:
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                updater.apply_update(self.root, "v1.1.0", expected_commit=self.old)
+            install.assert_not_called()
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.old)
+        self.assertFalse((self.root / ".update-backups").exists())
+
+    def test_verified_target_remains_fixed_if_tag_changes_during_backup(self):
+        target = self.git("rev-parse", "v1.1.0")
+        old_backup = updater._backup
+
+        def move_tag(root):
+            saved = old_backup(root)
+            self.git("tag", "-f", "v1.1.0", self.old)
+            return saved
+
+        with patch.object(updater, "_backup", side_effect=move_tag), patch.object(updater, "_install"):
+            updater.apply_update(self.root, "v1.1.0", expected_commit=target)
+        self.assertEqual(self.git("rev-parse", "HEAD"), target)
+
     def test_dependency_failure_restores_code_and_environment(self):
         def fail(root, progress):
             (root / ".venv/marker").write_text("partially installed")

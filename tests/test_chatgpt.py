@@ -566,6 +566,8 @@ class CloudSettingsTests(unittest.TestCase):
                         lambda: None, lambda cue: None, lambda cue, path: False)
         self.ui.chatgpt_action = Mock(return_value={"enabled": False, "accounts": [], "models": []})
         self.win = MainWindow(self.ui, self.ui.p)
+        from PySide6.QtCore import QCoreApplication, QEvent
+        self.addCleanup(QCoreApplication.sendPostedEvents, None, QEvent.DeferredDelete)
         self.addCleanup(self.win.deleteLater)
         self.addCleanup(self.ui._overlay.deleteLater)
 
@@ -689,6 +691,54 @@ class CloudSettingsTests(unittest.TestCase):
         self.assertIn("תוקנו 3", self.win._scan_status.text())
         self.win._on_scan_result(ScanResult("invalid"))
         self.assertIn("לא נשמרו שינויים", self.win._scan_status.text())
+
+    def test_clear_confirms_scope_and_removes_cached_scan_and_undo(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.ui.clear_history = Mock(return_value=True)
+        self.win._on_scan_result({"status": "completed", "details": [{"before": "sample"}]})
+        self.win._toast.show_message("test", action="undo", on_action=Mock())
+        def confirm(box):
+            self.assertEqual(box.defaultButton().text(), "ביטול")
+            self.assertIs(box.defaultButton(), box.escapeButton())
+            self.assertIn("היסטוריית הלוח", box.informativeText())
+            self.assertIn("המילון", box.informativeText())
+            self.assertIn("גיבוי", box.informativeText())
+            next(b for b in box.buttons() if box.buttonRole(b) == QMessageBox.DestructiveRole).click()
+        with patch.object(QMessageBox, "exec", confirm):
+            self.win._clear_all()
+        self.ui.clear_history.assert_called_once()
+        self.assertEqual(self.win._scan_report, {})
+        self.assertFalse(self.win._scan_details.isEnabled())
+        self.assertFalse(self.win._scan_undo.isEnabled())
+        self.assertIsNone(self.win._toast._cb)
+
+    def test_clear_busy_cancel_and_failure_never_imply_success(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.ui.clear_history = Mock(return_value=False)
+        self.win._scan_busy = True
+        with patch.object(QMessageBox, "exec") as dialog:
+            self.win._clear_all()
+            dialog.assert_not_called()
+            self.win._scan_busy = False
+            self.win._clear_all()
+            dialog.assert_called_once()
+        self.ui.clear_history.assert_not_called()
+        def confirm(box):
+            next(b for b in box.buttons() if box.buttonRole(b) == QMessageBox.DestructiveRole).click()
+        with patch.object(QMessageBox, "exec", confirm):
+            self.win._clear_all()
+        self.assertIn("לא הושלמה", self.win._toast._label.text())
+
+    def test_clear_does_not_delete_new_dictation_received_during_confirmation(self):
+        from PySide6.QtWidgets import QMessageBox
+        self.ui.clear_history = Mock(return_value=True)
+        def confirm(box):
+            self.ui.get_history = lambda: [{"id": "new", "text": "הכתבה חדשה"}]
+            next(b for b in box.buttons() if box.buttonRole(b) == QMessageBox.DestructiveRole).click()
+        with patch.object(QMessageBox, "exec", confirm):
+            self.win._clear_all()
+        self.ui.clear_history.assert_not_called()
+        self.assertIn("השתנתה", self.win._toast._label.text())
 
     def test_scan_progress_shows_live_wait_and_cancel_does_not_get_overwritten(self):
         self.win._scan_busy = True
@@ -902,6 +952,7 @@ class PipelineTests(unittest.TestCase):
              patch.object(main.clips, "add_text", return_value={}), \
              patch.object(main.history, "add") as saved, \
              patch.object(main, "paste_text") as paste, \
+             patch.object(main, "foreground_is_fullscreen", return_value=False), \
              patch.object(main, "same_destination", return_value=destination):
             app._worker([0], 123)
         return app, saved, paste

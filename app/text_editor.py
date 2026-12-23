@@ -85,9 +85,11 @@ class TextEditor:
             for future in self._pending:
                 future.cancel()
 
-    def edit(self, text, model, *, generation=None):
+    def edit(self, text, model, *, generation=None, cancelled=None):
         started = time.monotonic()
         with self.auth.lock:
+            if cancelled is not None and cancelled.is_set():
+                return EditResult(text, "cancelled")
             if generation is not None and generation != self.auth.generation:
                 return EditResult(text, "disabled")
             generation = self.auth.generation
@@ -100,16 +102,19 @@ class TextEditor:
             token = self.auth.ensure_access(max(0.001, self.deadline - (time.monotonic() - started)))
         except TimeoutError:
             return EditResult(text, "timeout", round((time.monotonic() - started) * 1000), model)
-        with self.auth.lock:
+        # A scanner cancellation can happen during token refresh, before there
+        # is a pending future. Use the same lock order as HistoryScanner.cancel.
+        with self.auth.lock, self._lock:
+            if cancelled is not None and cancelled.is_set():
+                return EditResult(text, "cancelled", model=model)
             if not self.auth.enabled or generation != self.auth.generation:
                 return EditResult(text, "disabled", model=model)
-        if time.monotonic() - started >= self.deadline:
-            return EditResult(text, "timeout", round((time.monotonic() - started) * 1000), model)
-        if not token:
-            status = self.auth.error or ("timeout" if time.monotonic() - started >= self.deadline else "connection")
-            return EditResult(text, status, round((time.monotonic() - started) * 1000), model)
-        with self._lock:
-            future = self.http.submit(self._edit(text, model, token, generation))
+            elapsed = time.monotonic() - started
+            if elapsed >= self.deadline:
+                return EditResult(text, "timeout", round(elapsed * 1000), model)
+            if not token:
+                return EditResult(text, self.auth.error or "connection", round(elapsed * 1000), model)
+            future = self.http.submit(self._edit(text, model, token, generation, cancelled))
             self._pending.add(future)
         try:
             result, status = future.result(max(0.001, self.deadline - (time.monotonic() - started)))
@@ -143,14 +148,16 @@ class TextEditor:
             return "unsupported"
         return "connection" if status else "incomplete"
 
-    async def _edit(self, text, model, token, generation):
+    async def _edit(self, text, model, token, generation, cancelled=None):
         # asyncio.timeout bounds connect, upload and the entire stream, including
         # a server that drips a delta just before every socket read timeout.
         async with asyncio.timeout(self.deadline):
+            payload = self._payload(text, model)
             with self.auth.lock:
+                if cancelled is not None and cancelled.is_set():
+                    return text, "cancelled"
                 if not self.auth.enabled or generation != self.auth.generation:
                     return text, "disabled"
-            payload = self._payload(text, model)
             async with self.http.client.stream("POST", RESOURCE + "/responses",
                     headers={"Authorization": "Bearer " + token}, json=payload,
                     timeout=self.deadline) as response:

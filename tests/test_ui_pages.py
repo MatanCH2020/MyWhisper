@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtGui import QFontDatabase
@@ -32,19 +32,67 @@ def controller(name="dark"):
                  english_terms=lambda: ["Windows", "WhatsApp"])
 
 
+def dispose(ui, window=None):
+    """Drain native widget deletes on Qt's thread before the next window."""
+    if window is not None:
+        window._force_close = True
+        window.close()
+        window.deleteLater()
+        ui._win = None
+    ui._mode_timer.stop()
+    ui._overlay.close()
+    ui._overlay.deleteLater()
+    ui.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 class PagesTest(unittest.TestCase):
+    def setUp(self):
+        # processEvents alone never drains DeferredDelete in a local test loop.
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
     def settings(self, name="light"):
         ui = controller(name)
         ui._win = window = MainWindow(ui, theme.palette(name))
-        def cleanup():
-            window._force_close = True
-            window.close()
-            ui._overlay.close()
-        self.addCleanup(cleanup)
+        self.addCleanup(dispose, ui, window)
         window.show()
         window._goto(2, from_nav=False)
         qapp.processEvents()
         return ui, window
+
+    def test_new_dictation_crossing_first_page_adds_working_footer(self):
+        from ui import HISTORY_PAGE, HistoryCard
+        ui, w = self.settings()
+        w._goto(0, from_nav=False)
+        entries = [{"id": str(i), "time": "2026-09-06 10:00", "text": f"Sample {i}"}
+                   for i in range(HISTORY_PAGE)]
+        ui.get_history = lambda: list(entries)
+        w.refresh_history()
+        self.assertIsNone(w._more_ref)
+        for offset in (1, 2):
+            entries.insert(0, {"id": f"new-{offset}", "text": "New dictation"})
+            w.prepend_transcription()
+            self.assertIsNotNone(w._more_ref)
+            self.assertIn(str(offset), w._more_ref.text())
+            self.assertEqual(w._hist_box.indexOf(w._more_ref), HISTORY_PAGE)
+        w._more_ref.click()
+        self.assertIsNone(w._more_ref)
+        self.assertEqual(sum(isinstance(w._hist_box.itemAt(i).widget(), HistoryCard)
+                             for i in range(w._hist_box.count())), len(entries))
+
+    def test_development_version_is_not_reported_as_published(self):
+        from version import __version__
+        _, w = self.settings()
+        w._dev_copy = True
+        w._on_update_result("1.16.6")
+        self.assertIn("מתקדם", w._upd_status.text())
+        self.assertTrue(w._upd_now_btn.isHidden())
+        w._on_update_result(__version__)
+        self.assertFalse(w._upd_now_btn.isHidden())
+        w._dev_copy = False
+        w._on_update_result(__version__)
+        self.assertTrue(w._upd_now_btn.isHidden())
+        self.assertIn("מותקנת", w._upd_status.text())
 
     def test_settings_first_view_and_keyboard_disclosures(self):
         ui, w = self.settings()
@@ -77,6 +125,20 @@ class PagesTest(unittest.TestCase):
         self.assertTrue(w._help_panel.header.isChecked())
         self.assertTrue(w._upd_btn.hasFocus())
         self.assertEqual(scroll.verticalScrollBar().value(), offset)
+
+    def test_hud_appearance_picker_persists_without_changing_other_settings(self):
+        ui, w = self.settings()
+        ui.on_change = Mock()
+        before = dict(ui.config)
+        for key in ("quiet", "studio", "capsule"):
+            w._hud_theme.setCurrentIndex(w._hud_theme.findData(key))
+            self.assertEqual(ui._overlay.skin_key, key)
+            self.assertEqual(ui.config, dict(before, hud_theme=key))
+        self.assertEqual(ui.on_change.call_count, 3)
+        rebuilt = AppUI(dict(ui.config, hud_theme="studio"), lambda: 0, lambda cfg: True,
+                        lambda: [], lambda *a: True, lambda s: None, lambda *a: None)
+        self.addCleanup(dispose, rebuilt)
+        self.assertEqual(rebuilt._overlay.skin_key, "studio")
 
     def test_shortcut_capture_cancel_rejection_and_success(self):
         ui, w = self.settings()
@@ -148,9 +210,7 @@ class PagesTest(unittest.TestCase):
             self.assertEqual(window._corr_wrong.text(), "טעות")
             self.assertEqual(window._corr_right.text(), "תיקון")
         finally:
-            window._force_close = True
-            window.close()
-            ui._overlay.close()
+            dispose(ui, window)
 
     def test_all_pages_render_in_both_themes(self):
         for name in ("dark", "light"):
@@ -167,9 +227,7 @@ class PagesTest(unittest.TestCase):
                 window.refresh_history()
                 self.assertEqual(len(window._entries), 1)
             finally:
-                window._force_close = True
-                window.close()
-                ui._overlay.close()
+                dispose(ui, window)
 
     def test_theme_changes_keep_native_window_search_and_draft(self):
         ui = controller()
@@ -194,9 +252,7 @@ class PagesTest(unittest.TestCase):
                 self.assertEqual(window._corr_wrong.text(), "טיוטה")
                 self.assertEqual(window._theme_sw._p["name"], name)
         finally:
-            window._force_close = True
-            window.close()
-            ui._overlay.close()
+            dispose(ui, window)
 
     def test_settings_have_no_ollama_controls_and_window_can_grow(self):
         ui = controller()
@@ -207,9 +263,7 @@ class PagesTest(unittest.TestCase):
             self.assertEqual(window.width(), 1200)
             self.assertEqual(window.height(), 850)
         finally:
-            window._force_close = True
-            window.close()
-            ui._overlay.close()
+            dispose(ui, window)
 
 
 if __name__ == "__main__":

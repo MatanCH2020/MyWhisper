@@ -3,8 +3,8 @@
 The correction history in `history.py` remains independent for editing/learning.
 The dictation worker explicitly adds final logical text here before delivery.
 
-Text is deliberately **uncapped in count** — thousands of entries cost a couple
-of MB and the whole point is a long, searchable history. What *is* capped:
+New text passes a local credential screen. History has a high safety limit
+(`MAX_ENTRIES`) that protects pinned entries. Separate limits apply to:
 
 * the size of a single entry (`MAX_TEXT_CHARS`) — one copied log file would
   otherwise bloat the store and slow every load;
@@ -22,6 +22,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from platform_support import data_dir, log_dir
+from clipboard_privacy import contains_secret
 
 from safe_json import atomic_save, read_json, report_error
 
@@ -98,8 +99,11 @@ def import_transcriptions(items):
         entries = _read()
         seen = {e.get("text") for e in entries if e.get("kind") == "text"}
         for item in items:
+            if item.get("partial") is True:
+                continue  # Keep the labeled recovery only in transcription history.
             text = item.get("text", "")
-            if not text.strip() or len(text) > MAX_TEXT_CHARS or text in seen:
+            if (not text.strip() or len(text) > MAX_TEXT_CHARS or text in seen
+                    or contains_secret(text)):
                 continue
             entries.append({"id": _new_id(), "time": item.get("time", ""),
                             "kind": "text", "text": text})
@@ -111,14 +115,17 @@ def import_transcriptions(items):
 def add_text(text: str):
     """Store a copied string. Returns the entry, or None if it was skipped.
 
-    Skips blanks and anything over MAX_TEXT_CHARS. An exact repeat is moved to
-    the top (with a refreshed timestamp) rather than duplicated.
+    Screen new text before reading the store, including for duplicate copies.
+    An exact repeat is moved to the top with a refreshed timestamp.
     """
     if not text or not text.strip():
         return None
     if len(text) > MAX_TEXT_CHARS:
         log.info("Clip skipped: %d chars exceeds the %d cap.",
                  len(text), MAX_TEXT_CHARS)
+        return None
+    if contains_secret(text):
+        log.info("Clip skipped: text resembles a credential.")
         return None
     with _lock:
         entries = _read()
@@ -210,6 +217,8 @@ def delete(clip_id: str):
 def restore(entry: dict, index: int):
     """Re-insert a deleted clip at its old position (undo of delete())."""
     if not isinstance(entry, dict) or not entry.get("id"):
+        return
+    if entry.get("kind") == "text" and contains_secret(entry.get("text", "")):
         return
     with _lock:
         entries = _read()

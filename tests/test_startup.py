@@ -25,6 +25,8 @@ class StartupTest(unittest.TestCase):
 
     def app(self, startup=True, hotkey=True):
         app = Mock()
+        app._notify_fallback = main.Mywishper._notify_fallback.__get__(app)
+        app._fallback_announced = False
         app._closing = False
         app._model_ever_ready = False
         app._startup = startup
@@ -70,6 +72,14 @@ class StartupTest(unittest.TestCase):
             main.Mywishper._finish_load(app, True)
         app.tray.notify.assert_called_once()
         self.assertIn("ctrl+space", app.tray.notify.call_args.args[1])
+
+    def test_fallback_after_idle_warns_once_per_outage(self):
+        app = self.app(startup=False)
+        for reason in (None, "out of memory", "out of memory", None, "out of memory"):
+            app.transcriber.fallback_reason = reason
+            main.Mywishper._finish_load(app, True)
+        self.assertEqual(app.tray.notify.call_count, 2)
+        self.assertIn("זיכרון", app.tray.notify.call_args.args[1])
 
     def test_only_manual_launch_opens_main_window(self):
         for args, visible in ((["main.py"], True), (["main.py", "--startup"], False)):

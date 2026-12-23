@@ -71,6 +71,7 @@ import sounds
 import safe_json
 import theme
 from config import load_config, save_config
+from delivery import CLIPBOARD_CHANGED
 from recorder import Recorder, has_input_device, list_input_devices, MicMonitor, MicrophoneUnavailable
 if IS_MAC:
     from mlx_transcriber import Transcriber
@@ -144,7 +145,7 @@ class Mywishper(QObject):
             level_provider=self.recorder.get_level,
             on_change=self._on_settings_change,
             get_history=history.load,
-            clear_history=history.clear,
+            clear_history=history.clear if IS_MAC else self.history_scanner.clear_history,
             test_sound=sounds.play,
             import_sound=sounds.import_sound,
             flag_tokens=corrections.flag_tokens,
@@ -227,6 +228,7 @@ class Mywishper(QObject):
         self._loading = False           # model load in progress
         self._fullscreen_paused = False
         self._model_ever_ready = False  # first successful load happened
+        self._fallback_announced = False
         self._last_used = time.monotonic()
         self._resource_timer = None     # idle / fullscreen release poll
 
@@ -286,10 +288,14 @@ class Mywishper(QObject):
         return enabled
 
     def _scan_history(self, progress, ticket=None):
+        if ticket is None:
+            ticket = self.history_scanner.prepare()
         result = self.history_scanner.scan(self.config.get("chatgpt_model", ""), detail=progress, ticket=ticket)
         if result.status in ("quota", "authorization", "ineligible"):
-            self.chatgpt.error = result.status
-            self._set_chatgpt_enabled(False)
+            with self.chatgpt.lock:
+                if ticket == self.history_scanner.prepare():
+                    self.chatgpt.error = result.status
+                    self._set_chatgpt_enabled(False)
         log.info("History scan status=%s scanned=%d corrected=%d learned=%d english=%d",
                  result.status, result.scanned, result.corrected, result.learned, result.english)
         return asdict(result)
@@ -447,7 +453,7 @@ class Mywishper(QObject):
         self.recorder.set_device(name or None)
         self.config["input_device"] = name or ""
         save_config(self.config)
-        log.info("Input device set to %r.", name or "system default")
+        log.info("Input source changed (explicit=%s)", bool(name))
 
     def _mic_test_start(self, name):
         """Open the given mic for the live level meter. False if it won't open."""
@@ -494,24 +500,30 @@ class Mywishper(QObject):
         if toggle and self._clip_picker.is_foreground():
             self._clip_picker.hide()   # same key closes it again
             return
-        self._clip_picker.show_for(clips.load(), preserve=self._clip_picker.isVisible())
+        entries = clips.load()
+        if toggle:
+            self._clip_picker.show_for(entries, newest=True)
+        else:
+            self._clip_picker.show_for(entries, preserve=self._clip_picker.isVisible())
 
     def _use_clip(self, entry):
         """Put a chosen clip back on the clipboard for the user to paste."""
         cb = QApplication.clipboard()
-        # Our own write — don't let the watcher re-record it as a fresh copy.
-        if self.clipwatch:
-            self.clipwatch.suppress(2.0)
+        def write(action):
+            if self.clipwatch:
+                self.clipwatch.write_qt(action)
+            else:
+                action()
         try:
             if entry.get("kind") == "image":
                 img = QImage(entry.get("path", ""))
                 if img.isNull():
                     log.warning("Clip image missing: %s", entry.get("path"))
                     return False
-                cb.setImage(img)
+                write(lambda: cb.setImage(img))
                 return cb.image() == img
             else:
-                cb.setText(entry.get("text", ""))
+                write(lambda: cb.setText(entry.get("text", "")))
                 return cb.text() == entry.get("text", "")
         except Exception:
             log.exception("Failed to put a clip on the clipboard")
@@ -646,8 +658,10 @@ class Mywishper(QObject):
                 # Released to save resources: warm it up now; the transcription
                 # worker waits for it. Recording itself needs no model.
                 self._start_load_async()
-            if self._state == State.TRANSCRIBING:
-                return  # mid-transcription, ignore extra presses
+            elif (not IS_MAC and not self.recorder.recording
+                  and self.transcriber.cuda_retry_due()):
+                # Overlap recovery with capture, never with an active decode.
+                self._start_load_async()
             try:
                 if not self.recorder.recording:
                     self._start_recording()
@@ -688,8 +702,8 @@ class Mywishper(QObject):
             if microphone_status() != 3:
                 self.open_mac_setup()
                 raise MicrophoneUnavailable("יש לאשר גישה למיקרופון במסך הכנת ה־Mac.")
-        self.recorder.start()
         self._destination_guard = DestinationGuard().start()
+        self.recorder.start()
         self._state = State.RECORDING
         self.tray.set_state("recording", "MyWhisper — מקליט...")
         self.ui.set_overlay_state("recording")
@@ -754,22 +768,24 @@ class Mywishper(QObject):
         guard = getattr(self, "_destination_guard", None)
         if background and guard is not None:
             guard.close()
-        self._destination_guard = None if background else guard or DestinationGuard().start()
-        destination = 0 if background else self._destination_guard
+        self._destination_guard = None if background else guard
+        destination = 0 if background or guard is None else guard
         self._state = State.TRANSCRIBING
         self._end_recording_hooks()
         audio = self.recorder.stop()
+        partial = self.recorder.last_capture_partial is True
         if not background:
             sounds.stop_recording()
             self.tray.set_state("transcribing", "MyWhisper — מתמלל...")
             self.ui.set_overlay_state("transcribing")
         # Run the heavy work off the hotkey thread so the UI stays responsive.
-        cloud_request = (False, "", None) if IS_MAC or self.config.get("chatgpt_enabled") is not True else (
+        cloud_request = (False, "", None) if partial or IS_MAC or self.config.get("chatgpt_enabled") is not True else (
             self.config.get("chatgpt_enabled") is True,
             self.config.get("chatgpt_model", ""), self.chatgpt.generation)
-        threading.Thread(target=self._worker, args=(audio, destination, cloud_request), daemon=True).start()
+        threading.Thread(target=self._worker, args=(audio, destination, cloud_request),
+                         kwargs={"partial": True} if partial else {}, daemon=True).start()
 
-    def _worker(self, audio, destination=None, cloud_request=None):
+    def _worker(self, audio, destination=None, cloud_request=None, *, partial=False):
         if destination is None:
             destination = foreground_window()
         # Capture mode before transcription starts. A later opt-in/account change
@@ -781,7 +797,18 @@ class Mywishper(QObject):
         try:
             text = self.transcriber.transcribe(
                 audio, hotwords=corrections.bias_terms(),
-                glossary=corrections.english_terms())
+                glossary=corrections.english_terms()) if not partial or len(audio) else ""
+            if partial:
+                saved = bool(text and history.add(corrections.apply(text), partial=True))
+                if saved:
+                    self.ui.notify_transcription()
+                self._dictation_notice(
+                    "MyWhisper — ההקלטה נקטעה",
+                    "תמלול חלקי נשמר בהיסטוריה לעיון ולהעתקה ידנית."
+                    if saved else ("התמלול החלקי לא נשמר בהיסטוריה."
+                                   if text else "לא נמצא דיבור שאפשר לשחזר מההקלטה."),
+                    "warning", duration_ms=8000)
+                return
             if text:
                 logical = corrections.apply(text)
                 original = logical
@@ -802,7 +829,7 @@ class Mywishper(QObject):
                                     edit.status, "העריכה לא הושלמה")
                         self._dictation_notice("MyWhisper — חזרה לתמלול מקומי",
                                                hint + " — התוצאה היא התמלול המקומי, ללא עיבוד ענן.", duration_ms=8000)
-                history.add(logical, **({"original_text": original, "edit_status": edit.status,
+                saved = history.add(logical, **({"original_text": original, "edit_status": edit.status,
                                         "edit_ms": edit.elapsed_ms, "edit_model": edit.model} if edit else {}))
                 # Refresh an open history page so the new card appears on its
                 # own (no-op when the window is closed / hidden).
@@ -816,26 +843,29 @@ class Mywishper(QObject):
                     return (not (self.config.get("release_on_fullscreen", True)
                                  and foreground_is_fullscreen()) and original_check())
                 if getattr(self, "_fullscreen_paused", False) or not destination_check():
-                    if not getattr(self, "_fullscreen_paused", False):
-                        self._dictation_notice("MyWhisper — הטקסט מוכן",
-                                         "החלון הפעיל השתנה. הטקסט נשמר בהיסטוריה ומוכן להעתקה.")
+                    self._report_paste_withheld("לא ניתן לוודא את יעד ההדבקה.", saved)
                     return
                 out = logical
                 if self.config.get("bidi_isolate", True):
                     out = corrections.format_bidi(logical)  # keep English LTR in RTL
-                # paste_text writes to the clipboard (and restores it after), so
-                # mute the watcher: the logical text was saved explicitly above.
+                # Windows records only our own writes, including restoration.
+                paste_options = {}
                 if self.clipwatch:
-                    self.clipwatch.suppress(
-                        2.0 + float(self.config.get("clipboard_restore_delay", 0.5)))
+                    if IS_MAC:
+                        self.clipwatch.suppress(
+                            2.0 + float(self.config.get("clipboard_restore_delay", 0.5)))
+                    else:
+                        paste_options["on_clipboard_write"] = self.clipwatch.record_own_sequence
                 delivered = paste_text(out, self.config.get("restore_clipboard", True),
                            self.config.get("clipboard_restore_delay", 0.5),
-                           destination_check=destination_check)
-                if delivered is False:
-                    self._dictation_notice("MyWhisper — הטקסט מוכן", "החלון הפעיל השתנה. הטקסט ממתין בהיסטוריה.")
-                    log.info("Transcription saved; destination changed before paste")
-                else:
-                    log.info("Transcription delivered (%d characters)", len(logical))
+                           destination_check=destination_check, **paste_options)
+                if delivered is CLIPBOARD_CHANGED:
+                    self._report_paste_withheld("לא ניתן לוודא שהלוח עדיין מכיל את התמלול.", saved)
+                elif delivered is False:
+                    self._report_paste_withheld("לא ניתן לוודא את יעד ההדבקה.", saved)
+                elif delivered is True:
+                    self._hud_completion = "saved" if saved is True else "idle"
+                    log.info("Paste shortcut attempted (%d characters); app receipt unverified", len(logical))
             else:
                 log.info("(empty transcription)")
                 if not getattr(self, "_fullscreen_paused", False):
@@ -856,10 +886,21 @@ class Mywishper(QObject):
         finally:
             self._worker_finished.emit()
 
-    def _dictation_notice(self, *args, **kwargs):
-        if (not getattr(self, "_fullscreen_paused", False)
+    def _report_paste_withheld(self, reason, saved):
+        self._hud_completion = "withheld" if saved is True else "withheld_unsaved"
+        log.info("Automatic paste withheld; history saved: %s", saved is True)
+        if self._paste_feedback_allowed():
+            sounds.paste_withheld()
+            hint = "התמלול זמין בהיסטוריה." if saved is True else "לא ניתן היה לאמת את השמירה בהיסטוריה."
+            self._dictation_notice("MyWhisper — הטקסט לא הודבק", reason + " " + hint)
+
+    def _paste_feedback_allowed(self):
+        return (not getattr(self, "_fullscreen_paused", False)
                 and not (self.config.get("release_on_fullscreen", True)
-                         and foreground_is_fullscreen())):
+                         and foreground_is_fullscreen()))
+
+    def _dictation_notice(self, *args, **kwargs):
+        if self._paste_feedback_allowed():
             self.tray.notify(*args, **kwargs)
 
     @Slot()
@@ -870,11 +911,26 @@ class Mywishper(QObject):
             self._destination_guard = None
         self._state = State.IDLE
         self._mark_used()
+        completion = getattr(self, "_hud_completion", "idle")
+        self._hud_completion = "idle"
         if not self._closing:
-            self.ui.set_overlay_state("idle")
+            self.ui.set_overlay_state(completion if self._paste_feedback_allowed() else "idle")
             self._resource_poll()
             if not self._fullscreen_paused:
                 self.tray.set_state("idle", "MyWhisper — מוכן")
+                self._notify_fallback()
+
+    def _notify_fallback(self):
+        reason = self.transcriber.fallback_reason
+        if not reason:
+            self._fallback_announced = False
+        elif not getattr(self, "_fallback_announced", False):
+            self._fallback_announced = True
+            hint = ("אין מספיק זיכרון להאצה גרפית. התמלול פועל זמנית על המעבד ועלול להתארך."
+                    if reason == "out of memory" else
+                    "ההאצה הגרפית אינה זמינה. התמלול פועל על המעבד ועלול להתארך. "
+                    "בדקו את מנהל ההתקן של NVIDIA ואת התקנת CUDA.")
+            self.tray.notify("MyWhisper — מצב CPU", hint, "warning")
 
     def start(self):
         self._sync_fullscreen()
@@ -889,10 +945,12 @@ class Mywishper(QObject):
                 "MyWhisper — הקיצור תפוס",
                 f"לא ניתן לרשום את הקיצור '{hk}' — כנראה תפוס בתוכנה אחרת. "
                 "פתח הגדרות ← קיצור מקלדת ובחר צירוף אחר.", "warning"))
+        clip_ready = False
         if self.clip_hotkeys is not None:
             # Non-fatal: dictation must still work if only this combo is taken.
             try:
                 self.clip_hotkeys.start()
+                clip_ready = True
             except Exception:
                 log.exception("Clipboard hotkey registration failed")
                 ck = self.config.get("clipboard_hotkey")
@@ -906,6 +964,8 @@ class Mywishper(QObject):
                 "לא זוהה התקן הקלטה. חבר מיקרופון והגדר אותו בהגדרות הקול של המערכת "
                 "(הגדרות ← מערכת ← קול), אחרת ההקלטה לא תעבוד.", "warning"))
         self._start_load_async()
+        log.info("Startup ready: recording_hotkey=%s clipboard_hotkey=%s fullscreen=%s",
+                 self._hotkey_ready, clip_ready, self._fullscreen_paused)
         # If loading is still going after a few seconds (first-run download),
         # tell the user what's happening instead of looking dead.
         hint = threading.Timer(4.0, self._loading_hint)
@@ -924,7 +984,8 @@ class Mywishper(QObject):
             if not self._startup:
                 self.open_mac_setup()
             return
-        if self._loading or self.transcriber.is_loaded():
+        if self._loading or (self.transcriber.is_loaded()
+                             and (IS_MAC or not self.transcriber.cuda_retry_due())):
             return
         self._load_error = False
         self._loading = True
@@ -942,7 +1003,10 @@ class Mywishper(QObject):
 
     def _load_model(self):
         try:
-            self.transcriber.load()
+            if IS_MAC:
+                self.transcriber.load()
+            else:
+                self.transcriber.load(retry_cuda=True)
         except Exception:
             log.exception("Model load failed")
             self._load_finished.emit(False)
@@ -973,14 +1037,8 @@ class Mywishper(QObject):
         if not self.recorder.recording and self._state == State.IDLE:
             self.tray.set_state("idle", "MyWhisper — מוכן")
         log.info("Model ready. Press the hotkey to dictate. (Quit from the tray icon.)")
-        # A silent GPU->CPU fallback would otherwise only show as 10x slower
-        # transcription; surface it once (on the first load).
-        if first_ready and self.transcriber.fallback_reason:
-            self.tray.notify(
-                "MyWhisper — מצב CPU",
-                "טעינת ה-GPU נכשלה, התמלול ירוץ על המעבד (איטי יותר). "
-                "בדוק דרייבר NVIDIA וספריות CUDA (setup.ps1).", "warning")
-        elif first_ready and self._startup and self._hotkey_ready:
+        self._notify_fallback()
+        if first_ready and not self.transcriber.fallback_reason and self._startup and self._hotkey_ready:
             mic_name = self.config.get("input_device")
             mic_available = (any(name == mic_name for _, name in list_input_devices())
                              if mic_name else has_input_device())
@@ -998,6 +1056,14 @@ class Mywishper(QObject):
         """On the GUI thread every few seconds: free the model when the app has
         been idle or a fullscreen game/video is in the foreground."""
         paused = self._sync_fullscreen()
+        if (self._state == State.RECORDING and self.recorder.recording
+                and not paused and self.recorder.interrupted() is True):
+            try:
+                self._stop_and_transcribe(background=paused)
+            except Exception:
+                log.exception("Interrupted recording could not be finalized")
+                self._recover_from_error()
+            return
         if (self._state != State.IDLE or self._loading
                 or not self.transcriber.is_loaded()):
             return
@@ -1081,6 +1147,9 @@ class Mywishper(QObject):
 
 
 def main():
+    from version import __version__, development_copy
+    log.info("MyWhisper version=%s channel=%s", __version__,
+             "development" if development_copy() else "release")
     # QApplication must exist before any widget (tray / overlay / windows).
     qapp = QApplication.instance() or QApplication(sys.argv)
     if IS_MAC:

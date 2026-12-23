@@ -41,6 +41,8 @@ desktop.ini
 .update-backups/
 .mywhisper-update.lock
 test-artifacts/
+/output/
+/sounds/
 /app/split_ui.py
 
 # Mac packaging and downloaded build-only assets

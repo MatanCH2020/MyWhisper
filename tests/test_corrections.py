@@ -107,6 +107,29 @@ class CorrectionsTestCase(unittest.TestCase):
         out = corrections.format_bidi("תעשה render עכשיו")
         self.assertIn(f"{corrections._LRI}render{corrections._PDI}", out)
 
+    def test_literal_contacts_survive_learned_correction(self):
+        term = "בוקינג"
+        corrections.add_correction(term, "Booking")
+        two = f"https://example.com/{term}?id=42 {term}@example.com"
+        logical = corrections.apply(f"{term} {two} {term}!")
+        self.assertEqual(logical, f"Booking {two} Booking!")
+        self.assertIn(two, corrections.format_bidi(logical))
+
+    def test_bidi_preserves_literal_contacts_and_wraps_ordinary_english(self):
+        contacts = (
+            "https://example.com/a_(b)?q=%D7%90&v=+2#reply",
+            "maya+sales@example.com",
+            "mailto:maya+sales@example.com?subject=Hello%20there",
+            "www.example.com/a?x=1",
+        )
+        for contact in contacts:
+            with self.subTest(contact=contact):
+                text = f"שלום ({contact}), render"
+                actual = corrections.format_bidi(text)
+                self.assertIn(f"({contact}),", actual)
+                self.assertIn(f"{corrections._LRI}render{corrections._PDI}", actual)
+                self.assertEqual(corrections.format_bidi(actual), actual)
+
     def test_format_bidi_noop_for_pure_english(self):
         self.assertEqual(corrections.format_bidi("pure english"), "pure english")
 

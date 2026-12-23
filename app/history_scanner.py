@@ -199,6 +199,23 @@ class HistoryScanner:
     def can_undo(self):
         return self._undo is not None
 
+    def clear_history(self):
+        """Clear the transcript list and its scan data, keeping clips and learned rules."""
+        if not self._run_lock.acquire(False):
+            return False
+        try:
+            self.cancel()  # invalidate scans queued before confirmation
+            if not history.clear():
+                return False
+            # These are independent files. Attempt both even if one fails.
+            undo_cleared = atomic_save(self.undo_path, None)
+            if undo_cleared:
+                self._undo = None
+            report_cleared = atomic_save(self.report_path, {})
+            return undo_cleared and report_cleared
+        finally:
+            self._run_lock.release()
+
     def _active(self, generation):
         with self.auth.lock:
             return not self._cancel.is_set() and self.auth.enabled and self.auth.generation == generation
@@ -207,18 +224,24 @@ class HistoryScanner:
         if not self._run_lock.acquire(False):
             return ScanResult("busy")
         try:
-            return self._run_and_report(model, progress, detail, ticket)
+            with self.auth.lock:
+                generation = self.auth.generation
+                if ticket is not None and ticket != (generation, self._cancel_serial):
+                    # Stale jobs must not recreate a report after a clear.
+                    return ScanResult("cancelled")
+                self._cancel = threading.Event()  # never revive an older queued request
+            return self._run_and_report(model, progress, detail, generation)
         finally:
             self._run_lock.release()
 
-    def _run_and_report(self, model, progress, detail, ticket):
+    def _run_and_report(self, model, progress, detail, generation):
         started = time.monotonic()
         self._last_progress = {}
         def publish(update):
             self._last_progress = update
             detail(update)
         try:
-            result = self._scan(model, progress, publish, ticket)
+            result = self._scan(model, progress, publish, generation)
         except Exception:
             # Exception text may contain model-supplied data; do not log it.
             log.warning("History scan failed category=internal")
@@ -234,18 +257,20 @@ class HistoryScanner:
                  result.status, result.scanned, result.total, result.corrected, result.rejected, result.elapsed_ms)
         return result
 
-    def _scan(self, model, progress, detail, ticket):
+    def _scan(self, model, progress, detail, generation):
         with self.auth.lock:
-            if ticket is not None and ticket != (self.auth.generation, self._cancel_serial):
+            if self._cancel.is_set() or generation != self.auth.generation:
                 return ScanResult("cancelled")
-            self._cancel.clear()
-            generation = self.auth.generation
             if not self.auth.enabled:
                 return ScanResult("disabled")
-        snapshot = history.load()
+        # Recovered interrupted takes are available for manual copying only.
+        # Filter before counting, constructing payloads, and learning rules.
+        snapshot = [entry for entry in history.load() if entry.get("partial") is not True]
         state = {"phase": "preparing", "checked": 0, "total": len(snapshot), "batch": 0,
                  "batches": 0, "found": 0, "rejected": 0, "deadline": self.editor.deadline}
         detail(dict(state))
+        if not self._active(generation):
+            return ScanResult("cancelled")
         if not snapshot:
             return ScanResult("empty")
         patches, checked_ids, reasons = [], set(), {}
@@ -280,7 +305,12 @@ class HistoryScanner:
             detail(dict(state))
             records = [{**entry, "unknown": [t["text"] for t in corrections.flag_tokens(entry["text"])
                        if t["unknown"]]} for entry in batch]
-            result = self.editor.edit(json.dumps({"records": records, "glossary": glossary}, ensure_ascii=False), model)
+            payload = json.dumps({"records": records, "glossary": glossary}, ensure_ascii=False)
+            if not self._active(generation):
+                return ScanResult("cancelled", len(checked_ids), rejected=sum(reasons.values()), reasons=reasons)
+            result = self.editor.edit(payload, model, generation=generation, cancelled=self._cancel)
+            if not self._active(generation):
+                return ScanResult("cancelled", len(checked_ids), rejected=sum(reasons.values()), reasons=reasons)
             if result.status not in {"edited", "unchanged"}:
                 return ScanResult(result.status, len(checked_ids), rejected=sum(reasons.values()), reasons=reasons)
             state["phase"] = "validating"
@@ -321,11 +351,11 @@ class HistoryScanner:
         # Keep the authorization generation stable through commit. Turning
         # off, disconnecting, cancelling or changing accounts cannot commit
         # stale inference into the history or dictionary.
+        state.update(phase="saving", found=len(patches), rejected=sum(reasons.values()))
+        detail(dict(state))
         with self.auth.lock:
             if not self._active(generation):
                 return ScanResult("cancelled", len(snapshot))
-            state.update(phase="saving", found=len(patches), rejected=sum(reasons.values()))
-            detail(dict(state))
             receipts = history.apply_scan(edits, model, self._save_undo)
             if receipts is None:
                 return ScanResult("storage", len(snapshot))

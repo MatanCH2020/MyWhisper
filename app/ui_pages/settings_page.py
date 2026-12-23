@@ -3,8 +3,9 @@ from platform_support import IS_MAC
 import threading
 
 import theme
+import hud_themes
 
-from version import __version__ as APP_VERSION
+from version import __version__ as APP_VERSION, development_copy
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSlider, QSizePolicy, QVBoxLayout, QWidget
@@ -154,6 +155,19 @@ class SettingsPageMixin:
 
         # appearance
         ap = SettingsSection("מראה וצלילים")
+        appearance = QHBoxLayout()
+        appearance.addWidget(self._plain("ערכת עיצוב לחיווי ההכתבה"))
+        appearance.addStretch(1)
+        self._hud_theme = QComboBox()
+        self._hud_theme.setAccessibleName("ערכת עיצוב לחיווי ההכתבה")
+        for key, skin in hud_themes.THEMES.items():
+            self._hud_theme.addItem(skin.name, key)
+        self._hud_theme.setCurrentIndex(self._hud_theme.findData(
+            hud_themes.normalize(self.ui.config.get("hud_theme"))))
+        self._hud_theme.currentIndexChanged.connect(
+            lambda _index: self.ui.set_hud_theme(self._hud_theme.currentData()))
+        appearance.addWidget(self._hud_theme)
+        ap.content.addLayout(appearance)
         row = QHBoxLayout()
         row.addWidget(self._plain("מצב כהה"))
         row.addStretch(1)
@@ -254,7 +268,9 @@ class SettingsPageMixin:
         self._help_panel = SettingsSection("עזרה ועדכונים")
         ubox = self._help_panel.content
         urow = QHBoxLayout()
-        urow.addWidget(self._plain(f"גרסה נוכחית: v{APP_VERSION}"))
+        self._dev_copy = development_copy()
+        channel = "גרסת פיתוח" if self._dev_copy else "גרסה נוכחית"
+        urow.addWidget(self._plain(f"{channel} · v{APP_VERSION}"))
         urow.addStretch(1)
         self._cl_btn = QPushButton("מה חדש?")
         self._cl_btn.setCursor(Qt.PointingHandCursor)
@@ -747,9 +763,16 @@ class SettingsPageMixin:
             self._upd_status.setText("בדיקת העדכונים נכשלה — בדוק את החיבור לאינטרנט.")
             self._upd_now_btn.setVisible(False)
             return
-        if _version_gt(latest, APP_VERSION):
-            self._upd_status.setText(f"עדכון זמין: v{latest} (מותקן: v{APP_VERSION})")
+        _set_role(self._upd_status, "hint")
+        if _version_gt(latest, APP_VERSION) or (self._dev_copy and latest == APP_VERSION):
+            self._upd_status.setText(f"זמינה גרסה רשמית v{latest} להתקנה")
             self._upd_now_btn.setVisible(True)
+        elif _version_gt(APP_VERSION, latest):
+            self._upd_status.setText(f"העותק המקומי מתקדם מהגרסה שפורסמה (v{latest})")
+            self._upd_now_btn.setVisible(False)
+        elif latest != APP_VERSION:
+            self._upd_status.setText("לא ניתן לאמת את מספר הגרסה שפורסמה.")
+            self._upd_now_btn.setVisible(False)
         else:
             _set_role(self._upd_status, "statusok")
             self._upd_status.setText("✓ מותקנת הגרסה האחרונה")
@@ -818,6 +841,7 @@ class SettingsPageMixin:
         self._mic_level.show()
         self._mic_status.show()
         self._mic_detected = False
+        self._quiet_ticks = 0
         self._mic_test_btn.setText("עצור בדיקה")
         self._mic_status.setText("אפשר לדבר עכשיו")
         self._mic_timer.start(50)
@@ -837,13 +861,17 @@ class SettingsPageMixin:
         from ui import _set_role
         lvl = self.ui.mic_level()
         self._mic_level.setValue(int(max(0.0, min(1.0, lvl)) * 100))
+        self._quiet_ticks = self._quiet_ticks + 1 if lvl < 0.002 else 0
         if lvl > 0.06:
             self._mic_detected = True
+        if self._quiet_ticks >= 60:
+            self._mic_detected = False
         # Only restyle on an actual transition — this runs every 50ms.
         role = "statusok" if self._mic_detected else "hint"
         if self._mic_status.objectName() != role:
             _set_role(self._mic_status, role)
         self._mic_status.setText("✓ קלט זוהה — המיקרופון עובד" if self._mic_detected
+                                 else "כמעט אין קול. בדקו השתקה ובחירת מיקרופון" if self._quiet_ticks >= 60
                                  else "אפשר לדבר עכשיו")
 
 

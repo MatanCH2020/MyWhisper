@@ -27,6 +27,21 @@ class HistoryTestCase(unittest.TestCase):
         self.assertEqual([e["text"] for e in entries], ["שני", "ראשון"])
         self.assertNotEqual(entries[0]["id"], entries[1]["id"])
 
+    def test_partial_marker_survives_reload_without_changing_copied_text(self):
+        self.assertTrue(history.add("מילים ששוחזרו", partial=True))
+        self.assertTrue(history.add("הקלטה תקינה"))
+        complete, partial = history.load()
+        self.assertNotIn("partial", complete)
+        self.assertIs(partial["partial"], True)
+        self.assertEqual(partial["text"], "מילים ששוחזרו")
+
+    def test_partial_history_is_not_editable_by_cloud_scan_commit(self):
+        history.add("מילים ששוחזרו", partial=True)
+        before = history.load()
+        entry = before[0]
+        self.assertEqual(history.apply_scan({entry["id"]: (entry["text"], "טקסט אחר")}, "test"), [])
+        self.assertEqual(history.load(), before)
+
     def test_update_by_id_survives_new_entries(self):
         history.add("ישן")
         target_id = history.load()[0]["id"]
