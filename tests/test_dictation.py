@@ -67,6 +67,12 @@ class DictationPipelineTest(unittest.TestCase):
                 history.assert_called_once_with("Test transcript")
                 self.assertEqual(paste.call_count, calls)
                 self.assertEqual(cue.call_count, chimes)
+                if not calls or result is False or result is main.CLIPBOARD_CHANGED:
+                    cause = ("destination_before_write" if not calls else
+                             "clipboard_changed" if result is main.CLIPBOARD_CHANGED else
+                             "destination_before_paste")
+                    log.assert_any_call("Automatic paste withheld; history saved: %s; cause=%s",
+                                        False, cause)
                 if calls and result is True:
                     log.assert_any_call(
                         "Paste shortcut attempted (%d characters); app receipt unverified", 15

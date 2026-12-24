@@ -843,7 +843,7 @@ class Mywishper(QObject):
                     return (not (self.config.get("release_on_fullscreen", True)
                                  and foreground_is_fullscreen()) and original_check())
                 if getattr(self, "_fullscreen_paused", False) or not destination_check():
-                    self._report_paste_withheld("לא ניתן לוודא את יעד ההדבקה.", saved)
+                    self._report_paste_withheld("destination_before_write", saved)
                     return
                 out = logical
                 if self.config.get("bidi_isolate", True):
@@ -860,9 +860,9 @@ class Mywishper(QObject):
                            self.config.get("clipboard_restore_delay", 0.5),
                            destination_check=destination_check, **paste_options)
                 if delivered is CLIPBOARD_CHANGED:
-                    self._report_paste_withheld("לא ניתן לוודא שהלוח עדיין מכיל את התמלול.", saved)
+                    self._report_paste_withheld("clipboard_changed", saved)
                 elif delivered is False:
-                    self._report_paste_withheld("לא ניתן לוודא את יעד ההדבקה.", saved)
+                    self._report_paste_withheld("destination_before_paste", saved)
                 elif delivered is True:
                     self._hud_completion = "saved" if saved is True else "idle"
                     log.info("Paste shortcut attempted (%d characters); app receipt unverified", len(logical))
@@ -886,11 +886,13 @@ class Mywishper(QObject):
         finally:
             self._worker_finished.emit()
 
-    def _report_paste_withheld(self, reason, saved):
+    def _report_paste_withheld(self, cause, saved):
         self._hud_completion = "withheld" if saved is True else "withheld_unsaved"
-        log.info("Automatic paste withheld; history saved: %s", saved is True)
+        log.info("Automatic paste withheld; history saved: %s; cause=%s", saved is True, cause)
         if self._paste_feedback_allowed():
             sounds.paste_withheld()
+            reason = ("לא ניתן לוודא שהלוח עדיין מכיל את התמלול." if cause == "clipboard_changed"
+                      else "לא ניתן לוודא את יעד ההדבקה.")
             hint = "התמלול זמין בהיסטוריה." if saved is True else "לא ניתן היה לאמת את השמירה בהיסטוריה."
             self._dictation_notice("MyWhisper — הטקסט לא הודבק", reason + " " + hint)
 

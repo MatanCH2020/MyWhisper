@@ -3,7 +3,9 @@ import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 @unittest.skipUnless(
     sys.platform == "win32" and os.getenv("GITHUB_ACTIONS") == "true"
@@ -12,8 +14,6 @@ import unittest
 )
 class NativeClipboardTest(unittest.TestCase):
     def test_write_survives_close_and_restore_respects_external_copy(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-        self.addCleanup(sys.path.pop, 0)
         from winclipboard import WindowsClipboard, current_sequence
 
         seen = []
@@ -30,3 +30,25 @@ class NativeClipboardTest(unittest.TestCase):
             self.assertFalse(clipboard.matches_sequence(sequence))
             self.assertFalse(clipboard.restore(previous, sequence))
             self.assertNotIn(current_sequence(), seen)
+
+    def test_paste_reaches_shortcut_with_expected_text_and_restores_original(self):
+        import paste
+        from winclipboard import WindowsClipboard
+
+        def read_text():
+            with clipboard.opened():
+                data = dict(clipboard._snapshot())[13]
+                return data.decode("utf-16-le").split("\0", 1)[0]
+
+        received = []
+
+        def simulated_key(vk, up=False):
+            if vk == paste._VK_V and not up:
+                received.append(read_text())
+
+        with WindowsClipboard() as clipboard, patch.object(paste, "_key", simulated_key):
+            clipboard.write_text("original", preserve=False)
+            self.assertIs(paste.paste_text("תמלול Windows 123", restore_delay=0.1,
+                                          destination_check=lambda: True), True)
+            self.assertEqual(received, ["תמלול Windows 123"])
+            self.assertEqual(read_text(), "original")

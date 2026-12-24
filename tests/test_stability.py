@@ -243,6 +243,49 @@ class LifecycleTest(unittest.TestCase):
 
 
 class PasteTest(unittest.TestCase):
+    def test_windows_finishes_text_formats_on_close_before_paste(self):
+        for conflict in (None, "other_owner", "during_owner_check", "unavailable"):
+            with self.subTest(conflict=conflict):
+                generation = 5
+                seen = []
+
+                def replace(formats):
+                    nonlocal generation
+                    generation += 2
+
+                def close():
+                    nonlocal generation
+                    generation = 0 if conflict == "unavailable" else generation + 3
+                    return True
+
+                def owner():
+                    nonlocal generation
+                    if conflict == "during_owner_check":
+                        generation += 1
+                    return 456 if conflict == "other_owner" else 123
+
+                with patch.object(winclipboard, "_create", return_value=123), \
+                     patch.object(winclipboard, "_destroy"), \
+                     patch.object(winclipboard, "_open", return_value=True), \
+                     patch.object(winclipboard, "_close", side_effect=close), \
+                     patch.object(winclipboard, "_owner", side_effect=owner), \
+                     patch.object(winclipboard, "_sequence", side_effect=lambda: generation), \
+                     patch.object(winclipboard.WindowsClipboard, "_snapshot", return_value=[]), \
+                     patch.object(winclipboard.WindowsClipboard, "_replace", side_effect=replace) as write, \
+                     patch.object(paste, "_key") as key, patch.object(paste.time, "sleep"):
+                    result = paste.paste_text("תמלול Windows", on_clipboard_write=seen.append)
+
+                if conflict is None:
+                    self.assertIs(result, True)
+                    key.assert_any_call(paste._VK_V)
+                    self.assertEqual(seen, [7, 10, 12, 15])
+                    self.assertEqual(write.call_count, 2)
+                else:
+                    self.assertIs(result, paste.CLIPBOARD_CHANGED)
+                    key.assert_not_called()
+                    self.assertEqual(seen, [7])
+                    self.assertEqual(write.call_count, 1)
+
     def test_paste_and_restore_publish_generations_inside_clipboard_lock(self):
         from contextlib import contextmanager
         inside, seen = [], []
