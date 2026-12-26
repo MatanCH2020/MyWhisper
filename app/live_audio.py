@@ -1,0 +1,169 @@
+"""Bounded incremental decoding. One worker owns all samples and model calls."""
+from dataclasses import dataclass
+import queue
+import re
+import threading
+
+import numpy as np
+from recorder import resample_capture
+
+
+@dataclass(frozen=True)
+class Segment:
+    index: int
+    text: str
+    closed: bool
+    end: int  # exclusive source sample position
+    final: bool = False
+    reconciled: str = ''
+    forced: bool = False
+
+
+def without_overlap(previous, text):
+    """Strip only a verified repeated boundary in deliberately overlapping windows."""
+    old, new = previous.split(), text.split()
+    def key(word):
+        return re.sub(r"[^\w]", "", word).casefold()
+    for size in range(min(9, len(old), len(new)), 1, -1):
+        if list(map(key, old[-size:])) == list(map(key, new[:size])):
+            return " ".join(new[size:])
+    return text
+
+
+class LiveDecoder:
+    """Coalesce pending inference, never discard unprocessed input.
+
+    Short utterances use one growing window. Commit on a real pause. Long
+    continuous ones use a low-energy cut and a small overlapping prefix.
+    """
+    def __init__(self, model, rate, *, hotwords=None, glossary=None, interval=.32,
+                 window=16, pause=.70):
+        self.model = model
+        self.rate = rate
+        self.options = dict(hotwords=hotwords, glossary=glossary)
+        self.interval = int(rate * interval)
+        self.window = int(rate * window)
+        self.pause = int(rate * pause)
+        self.audio = np.empty(0, dtype=np.float32)
+        self.offset = self.last = self.index = self.overlap = 0
+        self.previous = ""
+        self.reference = []
+        self.total = 0
+        self.slow = getattr(self.model, "device", None) == "cpu"
+
+    def _decode(self, samples, preview):
+        audio = resample_capture(samples, self.rate)
+        text = self.model.transcribe(audio, preview=preview, **self.options).strip()
+        if getattr(self.model, "device", None) == "cpu":
+            self.slow = True
+            self.reference.clear()
+        if self.overlap:
+            text = without_overlap(self.previous, text)
+        return text
+
+    def feed(self, chunks, final=False):
+        self.total += sum(a.size for a in chunks)
+        if not self.slow and self.total <= self.rate * 26:
+            self.reference.extend(chunks)
+        else:
+            self.reference.clear()
+        if chunks:
+            self.audio = np.concatenate([self.audio, *(a.reshape(-1) for a in chunks)])
+        step = self.rate // 50
+        while True:
+            n = len(self.audio)
+            frames = self.audio[:n // step * step].reshape(-1, step)
+            rms = np.sqrt(np.mean(frames ** 2, axis=1))
+            # Amplitude schedules previews. Closed segments use configured VAD.
+            voiced = np.flatnonzero(rms > .0015)
+            cut = None
+            if len(voiced):
+                gaps = np.diff(np.r_[voiced, len(frames)])
+                stops = voiced[(gaps * step >= self.pause) & (voiced * step >= self.overlap)]
+                if len(stops):
+                    cut = int(stops[0] + 1) * step + self.pause // 2
+            # On CPU avoid running a queue of slow overlapping previews and
+            # a second final pass. Never drop frames coming in during decode.
+            if self.slow and final and n < self.window:
+                cut = None
+            forced = n >= self.window and (cut is None or cut > self.window)
+            if forced:
+                lo = int(self.window * .78) // step
+                cut = (lo + int(rms[lo:self.window // step].argmin()) + 1) * step
+            if cut is None and not final:
+                if self.slow and (self.last > self.overlap or n < self.rate * 1.25):
+                    return
+                if n - self.last < self.interval or n < self.rate * .32:
+                    return
+                if not len(voiced) or voiced[-1] * step < self.last - step:
+                    return
+                text = self._decode(self.audio, True)
+                self.last = n
+                if text:
+                    yield Segment(self.index, text, False, self.offset + n)
+                return
+            end = cut or n
+            complete = final and cut is None
+            text = ""
+            if end > self.overlap and (not len(voiced) or voiced[-1] * step >= self.overlap):
+                text = self._decode(self.audio[:end], False)
+            if text or self.last or complete:
+                # At most one bounded, full-context pass for split short clips.
+                reconciled = ""
+                if complete and self.index and self.reference:
+                    joined = np.concatenate([a.reshape(-1) for a in self.reference])
+                    reconciled = self.model.transcribe(resample_capture(joined, self.rate), **self.options)
+                    self.reference.clear()
+                yield Segment(self.index, text, True, self.offset + end, complete, reconciled, forced)
+                self.index += 1
+            if complete:
+                return
+            self.previous = text
+            self.overlap = min(self.rate, end // 2) if forced and text else 0
+            consumed = end - self.overlap
+            self.offset += consumed
+            self.audio = self.audio[consumed:].copy()
+            self.last = self.overlap
+
+
+class AudioWorker:
+    def __init__(self, decoder, emit):
+        self.decoder = decoder
+        self.emit = emit
+        self.pending = queue.SimpleQueue()
+        self.aborted = threading.Event()
+        self.thread = threading.Thread(target=self._run, name="LiveASR", daemon=True)
+        self.thread.start()
+
+    def submit(self, chunks, final=False):
+        if chunks or final:
+            self.pending.put((chunks, final))
+
+    def cancel(self):
+        self.aborted.set()
+        self.pending.put(([], True))
+
+    def _run(self):
+        try:
+            while not self.aborted.is_set():
+                chunks, final = self.pending.get()
+                while not final:
+                    try:
+                        more, final = self.pending.get_nowait()
+                    except queue.Empty:
+                        break
+                    chunks.extend(more)
+                if self.aborted.is_set():
+                    return
+                for update in self.decoder.feed(chunks, final):
+                    if self.aborted.is_set():
+                        return
+                    self.emit(update)
+                if final:
+                    break
+        except Exception:
+            if not self.aborted.is_set():
+                self.emit(None)
+        finally:
+            self.decoder.reference.clear()
+            self.decoder.audio = np.empty(0, dtype=np.float32)

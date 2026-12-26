@@ -85,7 +85,9 @@ class TextEditor:
             for future in self._pending:
                 future.cancel()
 
-    def edit(self, text, model, *, generation=None):
+    def edit(self, text, model, *, generation=None, cancelled=None):
+        if cancelled is not None and cancelled.is_set():
+            return EditResult(text, "disabled")
         started = time.monotonic()
         with self.auth.lock:
             if generation is not None and generation != self.auth.generation:
@@ -109,7 +111,9 @@ class TextEditor:
             status = self.auth.error or ("timeout" if time.monotonic() - started >= self.deadline else "connection")
             return EditResult(text, status, round((time.monotonic() - started) * 1000), model)
         with self._lock:
-            future = self.http.submit(self._edit(text, model, token, generation))
+            if cancelled is not None and cancelled.is_set():
+                return EditResult(text, "disabled")
+            future = self.http.submit(self._edit(text, model, token, generation, cancelled))
             self._pending.add(future)
         try:
             result, status = future.result(max(0.001, self.deadline - (time.monotonic() - started)))
@@ -143,13 +147,15 @@ class TextEditor:
             return "unsupported"
         return "connection" if status else "incomplete"
 
-    async def _edit(self, text, model, token, generation):
+    async def _edit(self, text, model, token, generation, cancelled=None):
         # asyncio.timeout bounds connect, upload and the entire stream, including
         # a server that drips a delta just before every socket read timeout.
         async with asyncio.timeout(self.deadline):
             with self.auth.lock:
                 if not self.auth.enabled or generation != self.auth.generation:
                     return text, "disabled"
+            if cancelled is not None and cancelled.is_set():
+                return text, "disabled"
             payload = self._payload(text, model)
             async with self.http.client.stream("POST", RESOURCE + "/responses",
                     headers={"Authorization": "Bearer " + token}, json=payload,

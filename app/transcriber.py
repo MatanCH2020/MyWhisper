@@ -153,7 +153,23 @@ class Transcriber:
         return prompt, self._fit_hint(" ".join(words), min(96, budget - used))
 
     def transcribe(self, audio: np.ndarray, hotwords: str = None,
-                   glossary=None) -> str:
+                   glossary=None, *, preview=False) -> str:
+        """Retry a failed CUDA allocation once with the same model on CPU."""
+        with self._lock:
+            try:
+                return self._decode(audio, hotwords, glossary, preview)
+            except RuntimeError as error:
+                reason = str(error).lower()
+                if self.device != "cuda" or not ("out of memory" in reason or "cuda_error_out_of_memory" in reason):
+                    raise
+            # Release the exception traceback before unloading GPU allocations.
+            self.unload()
+            self.model = self._load_model(dict(self.config, device="cpu", compute_type="int8"))
+            self.fallback_reason = "CUDA out of memory"
+            log.warning("Decoder switched to CPU after GPU memory pressure")
+            return self._decode(audio, hotwords, glossary, preview)
+
+    def _decode(self, audio, hotwords, glossary, preview):
         """Transcribe a mono float32 numpy array (16 kHz) and return the text.
 
         hotwords: optional space-joined vocabulary (learned corrections / approved
@@ -181,8 +197,9 @@ class Transcriber:
                 audio,
                 language=self.language,
                 task="transcribe",
-                beam_size=self._effective_beam(),
-                vad_filter=self.vad_filter,
+                beam_size=1 if preview else self._effective_beam(),
+                **({"temperature": 0.0, "max_new_tokens": min(256, 12 + len(audio)//1100)} if preview else {}),
+                vad_filter=False if preview else self.vad_filter,
                 initial_prompt=prompt,
                 hotwords=vocabulary,
                 condition_on_previous_text=False,

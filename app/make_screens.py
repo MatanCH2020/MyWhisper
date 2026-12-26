@@ -99,6 +99,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clipboard-only", action="store_true", help="Render only synthetic clipboard examples")
     parser.add_argument("--output-dir", type=Path, help="Optional screenshot destination")
+    parser.add_argument("--live-states", action="store_true", help="Synthetic live preview and HUD")
     parser.add_argument("--overlay-only", action="store_true",
                         help="Refresh only the recording HUD screenshot")
     parser.add_argument("--chatgpt-states", action="store_true",
@@ -112,6 +113,16 @@ def main():
     if args.output_dir:
         DOCS = args.output_dir.resolve()
     DOCS.mkdir(exist_ok=True)
+    if args.live_states:
+        from live_panel import LivePanel
+        panel = LivePanel(lambda text: True)
+        panel.show_text("תמלול חי · ההמשך בחלונית",
+                        "נסכם את הפרטים מחר בבוקר, ואז אשלח לך את ההצעה המעודכנת.", ("resume",))
+        app.processEvents()
+        panel.grab().save(str(DOCS / "app-live.png"), "PNG")
+        panel.close()
+        shoot_overlay()
+        return
     if args.update_states:
         from PySide6.QtCore import QTimer
         for name in ("dark", "light"):
@@ -309,6 +320,7 @@ def shoot_overlay():
     ov = ui_mod.Overlay(lambda: 0.7)
     ov.move(-4000, 200)
     ov.state = "recording"
+    ov.live = True
     ov.frame = 7
     ov._level = 0.7
     ov._elapsed = 23

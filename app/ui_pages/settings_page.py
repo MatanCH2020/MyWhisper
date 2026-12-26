@@ -208,6 +208,8 @@ class SettingsPageMixin:
         # clipboard history
         cc = SettingsSection("תמלולים והעתקות")
         cbox = cc.content
+        self._live_switch = self._dictation_switch(cbox, "תמלול חי", "live_dictation", True)
+        cbox.addWidget(self._hint("מילים יופיעו בזמן הדיבור בשדה או בחלונית. כיבוי מחזיר להדבקה בסיום ההקלטה."))
         crow = QHBoxLayout()
         crow.addStretch(1)
         self._clip_count_lbl = QLabel("")
@@ -357,6 +359,9 @@ class SettingsPageMixin:
         self._cloud_switch.toggled.connect(self._cloud_toggle)
         switch_row.addWidget(self._cloud_switch)
         box.addLayout(switch_row)
+        self._live_rewrite = self._dictation_switch(box, "שכתוב חי בזמן הדיבור", "chatgpt_live_rewrite", False)
+        box.addWidget(self._hint("בהפסקות בדיבור יישלח טקסט מההכתבה ל־ChatGPT עוד לפני העצירה. "
+                                 "כל בקשה משתמשת במכסה. ביטול לא מחזיר קטע שכבר נשלח."))
 
         self._cloud_options = SettingsSection("אפשרויות חיבור וחשבון")
         options = self._cloud_options.content
@@ -463,6 +468,11 @@ class SettingsPageMixin:
         ready = (connected and st.get("eligible", False) and model_ready
                  and error not in ("authorization", "identity", "permission", "ineligible", "storage"))
         enabled = st.get("enabled") is True
+        from live_privacy import live_consent
+        self._live_rewrite.blockSignals(True)
+        self._live_rewrite.setChecked(live_consent(self.ui.config, st.get("active")))
+        self._live_rewrite.blockSignals(False)
+        self._live_rewrite.setEnabled(bool(ready and st.get("active")) and self._live_switch.isChecked())
         needs_model = connected and st.get("eligible", False) and (
             not model_ready or st.get("catalog_error") or error == "unsupported")
         destination = self._cloud_steps if needs_model else self._cloud_options.content
@@ -846,6 +856,34 @@ class SettingsPageMixin:
         self._mic_status.setText("✓ קלט זוהה — המיקרופון עובד" if self._mic_detected
                                  else "אפשר לדבר עכשיו")
 
+
+    def _dictation_switch(self, layout, title, key, default):
+        row = QHBoxLayout()
+        row.addWidget(self._plain(title))
+        row.addStretch(1)
+        toggle = ToggleSwitch(self.p, checked=self.ui.config.get(key, default) is True)
+        toggle.setAccessibleName(title)
+        row.addWidget(toggle)
+        layout.addLayout(row)
+
+        def change(on):
+            from live_privacy import account_binding
+            config = self.ui.config
+            before = config.get(key, default)
+            previous = config.get("live_rewrite_account", "")
+            if key == "chatgpt_live_rewrite":
+                active = self.ui.chatgpt_status().get("active")
+                config["live_rewrite_account"] = account_binding(active) if on else ""
+            config[key] = bool(on)
+            if self.ui.on_change(config) is False:
+                config[key], config["live_rewrite_account"] = before, previous
+                toggle.blockSignals(True)
+                toggle.setChecked(before)
+                toggle.blockSignals(False)
+            if self.ui.cloud_supported:
+                self._refresh_cloud()
+        toggle.toggled.connect(change)
+        return toggle
 
     def _on_sound_toggle(self, on):
         self.ui.config["sounds"] = bool(on)

@@ -3,7 +3,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -54,6 +54,20 @@ class MixedDictationTest(unittest.TestCase):
         tr.device = "cpu"
         tr.transcribe(np.ones(160, dtype=np.float32))
         self.assertEqual(tr.model.transcribe.call_args.kwargs["beam_size"], 1)
+
+    def test_gpu_pressure_retries_same_audio_on_cpu_once(self):
+        tr = self.transcriber(device="cuda")
+        tr.device = "cuda"
+        tr.model.transcribe.side_effect = RuntimeError("CUDA out of memory")
+        cpu = self.transcriber().model
+        with patch("transcriber.WhisperModel", return_value=cpu) as create:
+            self.assertIn("Android", tr.transcribe(np.ones(1600), preview=True))
+        self.assertEqual(create.call_count, 1)
+        self.assertEqual(create.call_args.kwargs["device"], "cpu")
+        self.assertEqual(tr.device, "cpu")
+        self.assertEqual(tr.config["device"], "cuda")
+        self.assertEqual(tr.fallback_reason, "CUDA out of memory")
+        self.assertEqual(cpu.transcribe.call_count, 1)
 
     def test_empty_audio_does_not_load_or_decode(self):
         tr = self.transcriber()

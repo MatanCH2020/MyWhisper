@@ -87,7 +87,7 @@ class Transcriber:
         combined = " ".join(x for x in (prompt, vocab) if x)
         return fit(combined.split(), 112) or None
 
-    def transcribe(self, audio, hotwords=None, glossary=None):
+    def transcribe(self, audio, hotwords=None, glossary=None, *, preview=False):
         self.last_diagnostics = {}
         if audio is None or len(audio) == 0:
             return ""
