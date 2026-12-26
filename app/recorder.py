@@ -226,7 +226,14 @@ class Recorder:
             raise
         self.recording = True
 
-    def stop(self) -> np.ndarray:
+    def take_live(self):
+        """GUI-thread consumer. Stop drains only the remaining frames."""
+        chunks = []
+        while not self._q.empty():
+            chunks.append(self._q.get_nowait())
+        return chunks, self._capture_rate
+
+    def stop(self, *, raw=False) -> np.ndarray:
         """Stop recording and return the captured mono float32 audio (may be empty)."""
         if self._stream is None:
             self.recording = False
@@ -246,4 +253,5 @@ class Recorder:
         if not self._chunks:
             return np.array([], dtype=np.float32)
         audio = np.concatenate(self._chunks, axis=0).flatten().astype(np.float32)
-        return resample_capture(audio, getattr(self, "_capture_rate", SAMPLE_RATE))
+        self._chunks.clear()
+        return audio if raw else resample_capture(audio, getattr(self, "_capture_rate", SAMPLE_RATE))

@@ -28,6 +28,9 @@ DEFAULTS = {
     "input_device": "",  # microphone name; "" = system default
     "restore_clipboard": True,
     "clipboard_restore_delay": 0.5,  # seconds; raise for apps slow to consume paste
+    "live_dictation": True,
+    "chatgpt_live_rewrite": False,
+    "live_rewrite_account": "",
     "max_record_seconds": 600,       # auto-stop cap for a forgotten recording; 0 = off
     "idle_release_minutes": 10,      # free the model after N idle minutes; 0 = never
     "release_on_fullscreen": True,   # free the model while a fullscreen app (game) runs
@@ -97,6 +100,7 @@ def load_config():
     cfg.update(read_json(CONFIG_PATH, {}, lambda d: isinstance(d, dict)))
     if IS_MAC:
         cfg["chatgpt_enabled"] = False
+        cfg["chatgpt_live_rewrite"] = False
     return {key: _validate(key, value) for key, value in cfg.items()
             if not key.startswith("llm_")}
 

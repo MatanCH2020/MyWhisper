@@ -1,0 +1,559 @@
+"""Synthetic tests. No accounts, microphone, clipboard, existing apps or models."""
+import os
+from pathlib import Path
+import sys
+import threading
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+
+from PySide6.QtWidgets import QApplication
+from live_audio import LiveDecoder, AudioWorker, Segment, without_overlap
+from live_field import Draft, Snapshot, index, utf16
+from live_panel import LivePanel
+from live_privacy import screen, account_binding, live_consent
+from live_session import LiveSession
+from typing import NamedTuple
+
+
+class EditResult(NamedTuple):
+    """Mirror only the two attributes used by the offline session, including on Mac."""
+    text: str
+    status: str
+
+APP = QApplication.instance() or QApplication([])
+
+
+class Guard:
+    def __init__(self):
+        self.ok = True
+
+    def start(self):
+        return self
+
+    def close(self):
+        self.ok = False
+
+    def unchanged(self):
+        return self.ok
+
+
+class Field:
+    def __init__(self, text="", pos=None, insert_only=False):
+        self.insert_only = insert_only
+        self.writes = 0
+        self.move(text, len(text) if pos is None else pos)
+
+    def move(self, text, pos):
+        self.value = Snapshot(text, pos, pos)
+
+    def snapshot(self):
+        return self.value
+
+    def replace(self, expected, start, end, text):
+        assert self.value == expected
+        self.writes += 1
+        self.move(expected.text[:start] + text + expected.text[end:], start + len(text))
+
+
+class FieldTest(unittest.TestCase):
+    def test_edit_cancel_keeps_prefix_and_suffix(self):
+        field = Field("היי 👋 במשרד", 5)
+        d = Draft(field, Guard())
+        d.update("דני")
+        d.update("דן שלום")
+        self.assertEqual(field.value.text, "היי 👋 דן שלום במשרד")
+        d.cancel()
+        self.assertEqual(field.value.text, "היי 👋 במשרד")
+        self.assertEqual(index("א👋ב", utf16("א👋")), 2)
+        with self.assertRaises(ValueError):
+            index("א👋ב", 2)
+
+    def test_move_caret_and_cancel_separate_spans(self):
+        field = Field("ניפגש מחר במשרד")
+        d = Draft(field, Guard())
+        d.update("שלי")
+        field.move(field.value.text, len("ניפגש מחר"))
+        d.poll()
+        d.update("שלי בשעה עשר")
+        self.assertEqual(field.value.text, "ניפגש מחר בשעה עשר במשרד שלי")
+        d.cancel()
+        self.assertEqual(field.value.text, "ניפגש מחר במשרד")
+
+    def test_manual_change_protected(self):
+        field = Field("היי")
+        d = Draft(field, Guard())
+        d.update("דניאל")
+        field.move("היי דני", len("היי דני"))
+        d.update("דניאל ניפגש בחמש")
+        self.assertEqual(field.value.text, "היי דני ניפגש בחמש")
+        d.cancel()
+        self.assertEqual(field.value.text, "היי דני")
+
+    def test_away_and_back_does_not_resume(self):
+        field, guard = Field(), Guard()
+        d = Draft(field, guard)
+        d.update("שלום")
+        guard.ok = False
+        d.update("שלום עולם")
+        self.assertEqual(field.value.text, "שלום")
+        self.assertEqual(d.pending, "עולם")
+        guard.ok = True
+        d.poll()
+        self.assertTrue(d.detached)
+        self.assertTrue(d.resume("שלום עולם"))
+        self.assertEqual(field.value.text, "שלום עולם")
+
+    def test_rewritten_prefix_after_caret_move_requires_review(self):
+        field = Field("קיים")
+        d = Draft(field, Guard())
+        d.update("דני ניפגש")
+        field.move(field.value.text, 0)
+        d.update("שלום דני, ניפגש מחר")
+        self.assertTrue(d.detached and d.uncertain)
+        self.assertEqual(field.value.text, "קיים דני ניפגש")
+        self.assertEqual(field.writes, 1)
+
+    def test_insert_only_final_once(self):
+        field = Field("שלום", insert_only=True)
+        d = Draft(field, Guard())
+        d.update("דניאל")
+        d.update("דני")
+        self.assertEqual(field.writes, 0)
+        d.finish("דני")
+        d.finish("דני")
+        self.assertEqual(field.writes, 1)
+        self.assertEqual(field.value.text, "שלום דני")
+
+    def test_insert_only_changed_target(self):
+        field = Field("שלום", insert_only=True)
+        d = Draft(field, Guard())
+        d.update("דני")
+        field.move("אחר", 0)
+        d.finish("דני")
+        self.assertEqual(field.writes, 0)
+        self.assertTrue(d.detached)
+
+    def test_selected_text_untouched(self):
+        field = Field("קיים")
+        field.value = Snapshot("קיים", 0, 3)
+        d = Draft(field, Guard())
+        d.update("הכתבה")
+        d.cancel()
+        self.assertEqual(field.writes, 0)
+        self.assertFalse(d.can_resume())
+
+    def test_lost_ack_never_retries(self):
+        field = Field()
+        def fail(*args):
+            field.move("שלום", 4)
+            raise TimeoutError
+        field.replace = Mock(side_effect=fail)
+        d = Draft(field, Guard())
+        d.update("שלום")
+        d.update("שלום עולם")
+        self.assertTrue(d.uncertain)
+        self.assertFalse(d.can_resume())
+        field.replace.assert_called_once()
+
+
+class DictationIntegration(unittest.TestCase):
+    def test_existing_install_keeps_account_choice_and_opt_out_across_restart(self):
+        import config
+        with tempfile.TemporaryDirectory() as folder, patch.object(config, "CONFIG_PATH", Path(folder)/"config.json"):
+            self.assertTrue(config.load_config()["live_dictation"])
+            config.save_config({"chatgpt_enabled": True, "hotkey": "ctrl+shift+d"})
+            updated = config.load_config()
+            self.assertTrue(updated["live_dictation"])
+            self.assertFalse(updated["chatgpt_live_rewrite"])
+            self.assertEqual(updated["hotkey"], "ctrl+shift+d")
+            updated["live_dictation"] = False
+            self.assertTrue(config.save_config(updated))
+            self.assertFalse(config.load_config()["live_dictation"])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows hotkey path")
+    def test_hotkey_start_stop_then_escape_and_late_decode(self):
+        from PySide6.QtCore import QObject
+        import main
+        from config import DEFAULTS
+        app = main.Mywishper.__new__(main.Mywishper)
+        QObject.__init__(app)
+        app._lock = threading.RLock()
+        app._state = main.State.IDLE
+        app._closing = app._updating = app._fullscreen_paused = app._loading = False
+        app._esc_hook = app._max_timer = app._live = None
+        app.ui, app.tray, app.recorder, app.transcriber = Mock(), Mock(), Mock(), Mock()
+        app.recorder.recording = False
+        app.recorder.start.side_effect = lambda: setattr(app.recorder, "recording", True)
+        def stop(**kwargs):
+            app.recorder.recording = False
+            return np.zeros(800, dtype=np.float32)
+        app.recorder.stop.side_effect = stop
+        app.recorder.take_live.return_value = ([], 16000)
+        app.config = dict(DEFAULTS, clipboard_history=False)
+        app._live_panel = LivePanel(Mock())
+        field = Field("התחלה")
+        self.enterContext(patch("main.foreground_is_fullscreen", return_value=False))
+        self.enterContext(patch("main.sounds"))
+        self.enterContext(patch("main.TempHotkey"))
+        self.enterContext(patch("main.DestinationGuard", Guard))
+        self.enterContext(patch("live_session.current_field", return_value=field))
+        self.enterContext(patch("live_session.corrections.bias_terms", return_value=""))
+        self.enterContext(patch("live_session.corrections.english_terms", return_value=[]))
+        self.enterContext(patch("live_session.corrections.apply", side_effect=lambda s: s))
+        self.enterContext(patch("live_session.AudioWorker"))
+        paste = self.enterContext(patch("main.paste_text"))
+        history = self.enterContext(patch("live_session.history.add"))
+        app.toggle()
+        self.assertEqual(app._state, main.State.RECORDING)
+        first = app._live
+        first._decoded(Segment(0, "שלום", False, 120))
+        self.assertEqual(field.value.text, "התחלה שלום")
+        app.toggle()
+        self.assertEqual(app._state, main.State.TRANSCRIBING)
+        app.recorder.stop.assert_called_once_with(raw=True)
+        first._decoded(Segment(0, "שלום.", True, 800, True))
+        self.assertEqual(app._state, main.State.IDLE)
+        app.toggle()
+        second = app._live
+        second._decoded(Segment(0, "חדש", False, 120))
+        app.cancel_recording()
+        second._decoded(Segment(0, "מאוחר", True, 200, True))
+        self.assertEqual(app._state, main.State.IDLE)
+        self.assertEqual(field.value.text, "התחלה שלום.")
+        history.assert_called_once_with("שלום.")
+        paste.assert_not_called()
+        with patch("live_session.current_field", side_effect=main.SecureInput):
+            app.toggle()
+        self.assertFalse(app.recorder.recording)
+        self.assertEqual(app._state, main.State.IDLE)
+        self.assertIsNone(app._live)
+        app._live_panel.close()
+
+
+class LiveAudioTests(unittest.TestCase):
+    def test_early_words_then_pause(self):
+        model = Mock()
+        model.transcribe.return_value = "שלום"
+        d = LiveDecoder(model, 16000)
+        x = np.ones(8000, dtype="float32")
+        items = list(d.feed([x]))
+        self.assertFalse(items[0].closed)
+        self.assertTrue(model.transcribe.call_args.kwargs["preview"])
+        items = list(d.feed([np.zeros(12800, dtype="float32")]))
+        self.assertTrue(items[0].closed)
+        self.assertFalse(model.transcribe.call_args.kwargs["preview"])
+        self.assertTrue(list(d.feed([], True))[-1].final)
+
+    def test_continuous_long_stream_and_overlap(self):
+        model = Mock()
+        model.transcribe.return_value = "לא לא מחר בבוקר"
+        d = LiveDecoder(model, 16000)
+        total = 0
+        for _ in range(600):
+            total += 16000
+            list(d.feed([np.ones(16000, dtype="float32")]))
+            self.assertLess(len(d.audio), d.window)
+        self.assertEqual(list(d.feed([], True))[-1].end, total)
+        self.assertEqual(without_overlap("כאן עכשיו", "כאן עכשיו שוב"), "שוב")
+        self.assertEqual(without_overlap("לא", "לא מחר"), "לא מחר")
+        self.assertFalse(d.reference)
+
+    def test_queued_cancel_discards_inflight_call(self):
+        entered, release = threading.Event(), threading.Event()
+        def block(*a, **kw):
+            entered.set()
+            release.wait(3)
+            return "late"
+        model = Mock()
+        model.transcribe.side_effect = block
+        emit = Mock()
+        w = AudioWorker(LiveDecoder(model, 16000), emit)
+        w.submit([np.ones(9000)])
+        self.assertTrue(entered.wait(2))
+        w.cancel()
+        release.set()
+        w.thread.join(3)
+        self.assertFalse(w.thread.is_alive())
+        emit.assert_not_called()
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.panel = LivePanel(Mock(return_value=True))
+        self.guard, self.field = Guard(), Field("קיים")
+        self.app = SimpleNamespace(config={"live_dictation": True, "bidi_isolate": False},
+            recorder=Mock(), transcriber=Mock(), text_editor=Mock(), ui=Mock(), _clips_changed=Mock(),
+            _dictation_notice=Mock(), _finish_transcription=Mock(), cancel_recording=Mock(),
+            chatgpt=SimpleNamespace(enabled=False, generation=1, lock=threading.RLock(),
+                                   data={"active": "test-only"}))
+        self.app.recorder.take_live.return_value = ([], 16000)
+        self.app.recorder.recording = True
+        self.app._set_chatgpt_enabled = lambda flag: self.app.config.update(chatgpt_enabled=flag)
+        self.history = self.enterContext(patch("live_session.history.add"))
+        self.clips = self.enterContext(patch("live_session.clips.add_text"))
+        self.enterContext(patch("live_session.corrections.apply", side_effect=lambda s:s))
+        self.enterContext(patch("live_session.corrections.bias_terms", return_value=""))
+        self.enterContext(patch("live_session.corrections.english_terms", return_value=[]))
+        self.enterContext(patch("live_session.AudioWorker"))
+        self.enterContext(patch("live_session.threading.Thread"))
+        self.session = None
+
+    def tearDown(self):
+        if self.session and self.session.active:
+            self.session.cancel()
+        self.panel.close()
+        self.panel.deleteLater()
+        APP.processEvents()
+
+    def enable(self, live=True):
+        self.app.chatgpt.enabled = True
+        self.app.config.update(chatgpt_enabled=True, chatgpt_model="synthetic", chatgpt_live_rewrite=live,
+                               live_rewrite_account=account_binding("test-only"))
+
+    def start(self):
+        self.session = self.app._live = LiveSession(self.app, self.panel, self.guard, target=self.field)
+        return self.session
+
+    def test_no_cloud_or_intermediate_history(self):
+        s = self.start()
+        s._decoded(Segment(0, "דניאל", False, 100))
+        self.history.assert_not_called()
+        self.clips.assert_not_called()
+        self.assertEqual(self.field.value.text, "קיים דניאל")
+        s._decoded(Segment(0, "דני", True, 150, True))
+        self.assertEqual(self.field.value.text, "קיים דני")
+        self.history.assert_called_once_with("דני")
+        self.clips.assert_called_once_with("דני")
+        self.assertIsNone(s.ticket)
+
+    def test_recovery_copy_commands(self):
+        s = self.start()
+        s._decoded(Segment(0, "דני", True, 150))
+        self.guard.ok = False
+        s._decoded(Segment(1, "מחר", True, 300, True))
+        self.assertEqual(self.panel.values, {"rest":"מחר", "all":"דני מחר"})
+        self.panel.buttons["rest"].click()
+        self.panel.copy.assert_called_once_with("מחר")
+        self.assertEqual(self.field.value.text, "קיים דני")
+
+    def test_rewrite_does_not_clobber_next_sentence(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "שלום", False, 50))
+        self.assertIsNone(s.ticket)
+        s._decoded(Segment(0, "שלום דני", True, 100))
+        t = s.ticket
+        self.assertEqual(t.source, "שלום דני")
+        s._decoded(Segment(1, "ניפגש", False, 150))
+        s._edited(t, EditResult("היי דני.", "edited"))
+        self.assertEqual(self.field.value.text, "קיים היי דני. ניפגש")
+        s._decoded(Segment(1, "ניפגש מחר", True, 200, True))
+        self.assertEqual(s.ticket.source, "ניפגש מחר")
+        s._edited(s.ticket, EditResult("מחר.", "edited"))
+        self.assertEqual(self.history.call_args.args[0], "היי דני. מחר.")
+        self.assertIsNone(self.app._live)
+
+    def test_only_a_natural_pause_or_stop_sends_closed_audio(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "קטע ראשון", True, 100, forced=True))
+        self.assertIsNone(s.ticket)
+        s._decoded(Segment(1, "המשך", True, 200))
+        self.assertEqual(s.ticket.source, "קטע ראשון המשך")
+
+    def test_duplicate_completion_and_disabled_history(self):
+        self.enable()
+        self.app.config["clipboard_history"] = False
+        s = self.start()
+        s._decoded(Segment(0, "בדיקה", True, 100, True))
+        request = s.ticket
+        s._edited(request, EditResult("בדיקה.", "edited"))
+        s._edited(request, EditResult("שוב", "edited"))
+        self.history.assert_called_once()
+        self.clips.assert_not_called()
+        self.assertEqual(self.field.value.text, "קיים בדיקה.")
+
+    def test_mixed_logical_history_no_isolates(self):
+        self.app.config["bidi_isolate"] = True
+        text = "דָנִי ב־GitHub בשעה 12:30 👋"
+        s = self.start()
+        s._decoded(Segment(0, text, True, 100, True))
+        self.history.assert_called_once_with(text)
+        self.clips.assert_called_once_with(text)
+        self.assertIn("\u2066", self.field.value.text)
+
+    def test_quota_cancels_next_request(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "דני", True, 10))
+        s._decoded(Segment(1, "שלום", True, 20))
+        s._edited(s.ticket, EditResult("דני", "quota"))
+        self.assertIsNone(s.ticket)
+        self.assertIsNone(s.waiting)
+        self.assertFalse(self.app.config["chatgpt_enabled"])
+        s._decoded(Segment(2, "מחר", True, 30, True))
+        self.history.assert_called_once_with("דני שלום מחר")
+
+    def test_account_change_discards_delayed_request(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "דני", True, 10))
+        request = s.ticket
+        self.app.chatgpt.data["active"] = "other"
+        self.app.chatgpt.generation += 1
+        s._edited(request, EditResult("late", "edited"))
+        self.assertFalse(s.permitted)
+        self.assertEqual(self.field.value.text, "קיים דני")
+        s.stop([], False)
+        s._decoded(Segment(1, "המשך", True, 20, True))
+        self.history.assert_called_once_with("דני המשך")
+
+    def test_one_total_wait_and_late_answer_is_ignored(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "בוקר טוב", True, 10))
+        first = s.ticket
+        s.stop([], False)
+        s._decoded(Segment(1, "מחר", True, 20, True))
+        s.final_deadline = 1
+        s.tick()
+        self.assertTrue(first.cancelled.is_set())
+        s._edited(first, EditResult("מאוחר.", "edited"))
+        self.history.assert_called_once_with("בוקר טוב מחר")
+        self.assertEqual(self.field.value.text, "קיים בוקר טוב מחר")
+
+    def test_early_writing_direction_applies_to_later_speech(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "תנסח הודעה לדני", True, 10))
+        s._edited(s.ticket, EditResult("דני שלום,", "edited"))
+        s._decoded(Segment(1, "ניפגש מחר", True, 20, True))
+        self.assertEqual(s.ticket.source, "תנסח הודעה לדני ניפגש מחר")
+        self.assertIsNone(s.waiting)
+
+    def test_rewrite_with_secret_is_not_published(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "דני", True, 10))
+        s._edited(s.ticket, EditResult("sk-proj-" + "X"*32, "edited"))
+        self.assertEqual(self.field.value.text, "קיים")
+        self.history.assert_not_called()
+        self.clips.assert_not_called()
+
+    def test_explicit_retroactive_instruction(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "מחר בארבע", True, 100))
+        t = s.ticket
+        s._decoded(Segment(1, "בעצם בחמש", True, 200, True))
+        s._edited(t, EditResult("מחר בארבע.", "edited"))
+        self.assertEqual(s.ticket.source, "מחר בארבע בעצם בחמש")
+        s._edited(s.ticket, EditResult("מחר בחמש.", "edited"))
+        self.assertEqual(self.field.value.text, "קיים מחר בחמש.")
+
+    def test_no_retroactive_send_without_confirmation(self):
+        s = self.start()
+        s._decoded(Segment(0, "מקומי", True, 100))
+        self.enable()
+        s.sync_mode()
+        self.assertTrue(s.confirming)
+        self.assertIsNone(s.ticket)
+        s.action("confirm")
+        self.assertEqual(s.ticket.source, "מקומי")
+        self.assertNotIn("קיים", s.ticket.source)
+
+    def test_declined_transition(self):
+        s = self.start()
+        self.enable()
+        s.sync_mode()
+        s.action("decline")
+        s._decoded(Segment(0, "מקומי", True, 150, True))
+        self.assertIsNone(s.ticket)
+
+    def test_final_only_cloud_and_manual_change(self):
+        self.enable(False)
+        s = self.start()
+        s._decoded(Segment(0, "שלום", True, 100))
+        self.assertIsNone(s.ticket)
+        s._decoded(Segment(1, "מחר", True, 200, True))
+        self.assertEqual(s.ticket.source, "שלום מחר")
+        self.field.move("שינוי ידני", 10)
+        s._edited(s.ticket, EditResult("תוצאה ישנה", "edited"))
+        self.assertEqual(self.field.value.text, "שינוי ידני")
+
+    def test_cancel_or_disabled_never_delivers_late_result(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "מחר", True, 100))
+        t = s.ticket
+        s.cancel()
+        self.assertTrue(t.cancelled.is_set())
+        s._edited(t, EditResult("אסור", "edited"))
+        self.assertEqual(self.field.value.text, "קיים")
+        self.history.assert_not_called()
+
+    def test_suspect_then_innocuous(self):
+        s = self.start()
+        s._decoded(Segment(0, "הסיסמה שלי", False, 30))
+        self.assertTrue(s.held)
+        self.assertEqual(self.field.writes, 0)
+        s._decoded(Segment(0, "הסיסמה שלי צריכה להיות חזקה", True, 100, True))
+        self.history.assert_called_once()
+
+    def test_synthetic_secret_split_across_updates(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "sk-proj-", False, 30))
+        self.assertTrue(s.held)
+        s._decoded(Segment(0, "sk-proj-" + "X"*32, True, 100, True))
+        self.assertFalse(s.active)
+        self.assertIsNone(s.ticket)
+        self.assertEqual(self.field.writes, 0)
+        self.history.assert_not_called()
+        self.clips.assert_not_called()
+        self.app._dictation_notice.assert_called_once()
+
+    def test_secret_divided_by_pause_never_released(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "sk-proj-", True, 50))
+        s._decoded(Segment(1, "X"*32, True, 150, True))
+        self.assertFalse(s.active)
+        self.assertIsNone(s.ticket)
+        self.assertEqual(self.field.writes, 0)
+        self.history.assert_not_called()
+
+    def test_consent_does_not_move_to_another_account(self):
+        self.enable()
+        self.assertFalse(live_consent(self.app.config, "different"))
+        self.assertEqual(screen("הסיסמה שלי היא"), "hold")
+        self.assertEqual(screen("הסיסמה שלי היא 123456"), "block")
+        self.assertEqual(screen("הסיסמה שלי היא", final=True), "block")
+
+    def test_manual_change_during_rewrite_then_continue(self):
+        self.enable()
+        s = self.start()
+        s._decoded(Segment(0, "דניאל", True, 10))
+        first = s.ticket
+        self.field.move("קיים דני", 8)
+        s._edited(first, EditResult("דניאל.", "edited"))
+        s._decoded(Segment(1, "מחר", True, 20))
+        self.assertEqual(self.field.value.text, "קיים דני מחר")
+        self.assertEqual(s.ticket.source, "מחר")
+        s._edited(s.ticket, EditResult("מחר.", "edited"))
+        self.assertEqual(self.field.value.text, "קיים דני מחר.")
+
+    def test_fullscreen_saved_only(self):
+        s = self.start()
+        s.stop([], True)
+        s._decoded(Segment(0, "ברקע", True, 100, True))
+        self.history.assert_called_once_with("ברקע")
+        self.assertFalse(self.panel.isVisible())
+        self.assertEqual(self.field.writes, 0)

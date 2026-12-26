@@ -896,7 +896,9 @@ class PipelineTests(unittest.TestCase):
         app.transcriber.transcribe.return_value = "raw"
         app.text_editor.edit.return_value = edited
         app.clipwatch = None
-        with patch.object(main.corrections, "bias_terms", return_value=""), \
+        # This synthetic editor isn't a fullscreen game on the test runner's desktop.
+        with patch.object(main, "foreground_is_fullscreen", return_value=False), \
+             patch.object(main.corrections, "bias_terms", return_value=""), \
              patch.object(main.corrections, "english_terms", return_value=[]), \
              patch.object(main.corrections, "apply", return_value="local") as correction, \
              patch.object(main.clips, "add_text", return_value={}), \

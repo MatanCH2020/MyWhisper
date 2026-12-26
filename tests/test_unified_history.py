@@ -64,7 +64,9 @@ class PipelineTest(unittest.TestCase):
         app.transcriber.transcribe.return_value = "logical"
         app.clipwatch = Mock()
         events = []
-        with patch.object(main.corrections, "bias_terms", return_value=""), \
+        # This synthetic editor isn't a fullscreen game on the test runner's desktop.
+        with patch.object(main, "foreground_is_fullscreen", return_value=False), \
+             patch.object(main.corrections, "bias_terms", return_value=""), \
              patch.object(main.corrections, "english_terms", return_value=[]), \
              patch.object(main.corrections, "apply", side_effect=lambda s: s), \
              patch.object(main.corrections, "format_bidi", return_value="display"), \

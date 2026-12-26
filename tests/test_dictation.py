@@ -23,7 +23,9 @@ class DictationPipelineTest(unittest.TestCase):
                       "bidi_isolate": False, "restore_clipboard": False}
         app.ui, app.tray = Mock(), Mock()
         app.clipwatch = None
-        with patch.object(main.corrections, "bias_terms", return_value=""), \
+        # This synthetic editor isn't a fullscreen game on the test runner's desktop.
+        with patch.object(main, "foreground_is_fullscreen", return_value=False), \
+             patch.object(main.corrections, "bias_terms", return_value=""), \
              patch.object(main.corrections, "english_terms", return_value=[]), \
              patch.object(main.corrections, "apply", return_value="טקסט מתוקן") as correct, \
              patch.object(main.clips, "add_text", return_value={}), \

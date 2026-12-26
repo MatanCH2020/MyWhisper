@@ -1,8 +1,8 @@
 """Mywishper — global Hebrew dictation for Windows.
 
 Press the global hotkey once to start recording, again to stop. The speech is
-transcribed locally with faster-whisper (Hebrew, with punctuation) and pasted
-into whatever field has focus.
+transcribed locally. Live dictation targets a verified editor or a floating
+preview. The optional classic mode uses one guarded paste at the end.
 """
 import ctypes
 import enum
@@ -71,6 +71,10 @@ import sounds
 import safe_json
 import theme
 from config import load_config, save_config
+from live_session import LiveSession
+from live_field import SecureInput
+from live_panel import LivePanel
+from live_privacy import screen
 from recorder import Recorder, has_input_device, list_input_devices, MicMonitor, MicrophoneUnavailable
 if IS_MAC:
     from mlx_transcriber import Transcriber
@@ -189,6 +193,8 @@ class Mywishper(QObject):
         self.ui.clip_paused = lambda: bool(self.clipwatch and self.clipwatch.is_paused())
         self.ui.set_clip_paused = self._set_clip_paused
         self.ui.clear_clips = self._clear_clips
+        self._live = None
+        self._live_panel = LivePanel(lambda text: self.ui.copy_to_clipboard(text))
         self.ui.clip_count = lambda: len(clips.load())
         self.ui.open_clips = lambda: self.show_clips(toggle=False)
         self.ui.copy_to_clipboard = lambda text: self._use_clip({"kind": "text", "text": text})
@@ -219,7 +225,8 @@ class Mywishper(QObject):
             self.ui.history_scan_report = self.history_scanner.report
             self.ui.prepare_history_scan = self.history_scanner.prepare
 
-        self._lock = threading.Lock()
+        # A protected field can abort capture synchronously inside toggle().
+        self._lock = threading.RLock()
         self._state = State.IDLE
         self._esc_hook = None   # Esc-to-cancel, registered only while recording
         self._max_timer = None  # auto-stop for a forgotten recording
@@ -399,10 +406,12 @@ class Mywishper(QObject):
                 "needs_welcome": status["eligible"] and not self.chatgpt.data.get("welcome_seen", False)}
 
     def _on_settings_change(self, config):
-        """Called from the settings UI when sound options change: apply + persist."""
+        """Apply settings without changing the mode of captured audio."""
         self.config = config
         if IS_MAC:
             self.config["chatgpt_enabled"] = False
+        if getattr(self, "_live", None):
+            self._live.sync_mode()
         self._apply_sound_config()
         palette = theme.palette(self.config.get("theme", "dark"))
         self.tray.set_palette(palette)
@@ -653,6 +662,9 @@ class Mywishper(QObject):
                     self._start_recording()
                 else:
                     self._stop_and_transcribe()
+            except SecureInput:
+                self.cancel_recording()
+                self._dictation_notice("MyWhisper", "ההכתבה בוטלה בשדה סיסמה.")
             except MicrophoneUnavailable as error:
                 self._recover_from_error(str(error))
             except Exception:
@@ -663,6 +675,8 @@ class Mywishper(QObject):
                 self._recover_from_error()
 
     def _recover_from_error(self, message=None):
+        if getattr(self, "_live", None):
+            self._live.cancel()
         guard = getattr(self, "_destination_guard", None)
         if guard is not None:
             guard.close()
@@ -692,6 +706,11 @@ class Mywishper(QObject):
         self._destination_guard = DestinationGuard().start()
         self._state = State.RECORDING
         self.tray.set_state("recording", "MyWhisper — מקליט...")
+        if hasattr(self, "_live_panel"):
+            self._live_panel.reset()
+        if self.config.get("live_dictation") is True:
+            self._live = LiveSession(self, self._live_panel, self._destination_guard)
+        self.ui._overlay.live = bool(getattr(self, "_live", None))
         self.ui.set_overlay_state("recording")
         sounds.start_recording()
         # Esc cancels the recording without transcribing (registered only while
@@ -723,6 +742,8 @@ class Mywishper(QObject):
             if self._state == State.TRANSCRIBING or not self.recorder.recording:
                 return
             self._end_recording_hooks()
+            if getattr(self, "_live", None):
+                self._live.cancel()
             guard = getattr(self, "_destination_guard", None)
             if guard is not None:
                 guard.close()
@@ -751,6 +772,16 @@ class Mywishper(QObject):
                 self._recover_from_error()
 
     def _stop_and_transcribe(self, background=False):
+        if getattr(self, "_live", None):
+            self._state = State.TRANSCRIBING
+            self._end_recording_hooks()
+            tail = self.recorder.stop(raw=True)
+            if not background:
+                sounds.stop_recording()
+                self.tray.set_state("transcribing", "MyWhisper — משלים תמלול...")
+                self.ui.set_overlay_state("transcribing")
+            self._live.stop(tail, background)
+            return
         guard = getattr(self, "_destination_guard", None)
         if background and guard is not None:
             guard.close()
@@ -784,6 +815,9 @@ class Mywishper(QObject):
                 glossary=corrections.english_terms())
             if text:
                 logical = corrections.apply(text)
+                if any(screen(t, final=True) != "allow" for t in (text, logical)):
+                    self._dictation_notice("MyWhisper", "זוהה חשש למידע רגיש. התמלול לא נשמר.")
+                    return
                 original = logical
                 edit = None
                 if cloud:
@@ -792,6 +826,9 @@ class Mywishper(QObject):
                     edit = self.text_editor.edit(logical, cloud_model, **(
                         {"generation": generation} if generation is not None else {}))
                     logical = edit.text
+                    if screen(logical, final=True) != "allow":
+                        self._dictation_notice("MyWhisper", "זוהה חשש למידע רגיש. התמלול לא נשמר.")
+                        return
                     if edit.status in ("quota", "ineligible", "authorization", "unsupported"):
                         self.chatgpt.error = edit.status
                         self._set_chatgpt_enabled(False)
@@ -1021,11 +1058,15 @@ class Mywishper(QObject):
             self._hotkey_ready = False
             self.ui.set_overlay_state("idle")
             self.tray.set_state("paused", "MyWhisper — מושהה במסך מלא (הקלטה כבויה)")
+            if getattr(self, "_live", None):
+                self._live.suspend()
             if self.recorder.recording:
                 try:
                     self._stop_and_transcribe(background=True)
                 except Exception:
                     log.exception("Could not finish capture on fullscreen entry")
+                    if getattr(self, "_live", None):
+                        self._live.cancel()
                     self._end_recording_hooks()
                     self._state = State.IDLE
             log.info("Fullscreen: dictation shortcut paused")
@@ -1054,6 +1095,8 @@ class Mywishper(QObject):
             self.tray.notify("MyWhisper", "יש להמתין לסיום הפעולה לפני יציאה או עדכון.")
             return
         self._closing = True
+        if hasattr(self, "_live_panel"):
+            self._live_panel.reset()
         if not IS_MAC:
             self._cloud_timer.stop()
             self.chatgpt.close()
