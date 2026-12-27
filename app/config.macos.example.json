@@ -18,6 +18,7 @@
   "max_record_seconds": 600,
   "idle_release_minutes": 10,
   "release_on_fullscreen": true,
+  "recording_indicator": false,
   "sounds": true,
   "sound_volume": 0.25,
   "initial_prompt": "",

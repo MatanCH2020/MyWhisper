@@ -20,6 +20,18 @@ class _MONITORINFO(ctypes.Structure):
 _user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
 
 
+def foreground_monitor_origin():
+    """Physical origin also used by Qt on Windows, even with mixed scaling."""
+    hwnd = _user32.GetForegroundWindow()
+    if hwnd:
+        monitor = _user32.MonitorFromWindow(hwnd, _MONITOR_DEFAULTTONEAREST)
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if _user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return info.rcMonitor.left, info.rcMonitor.top
+    return None
+
+
 def foreground_is_fullscreen() -> bool:
     """True if the focused window covers its entire monitor and isn't the
     desktop/shell (so the taskbar is hidden — the hallmark of a fullscreen game

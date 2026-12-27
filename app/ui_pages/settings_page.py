@@ -165,6 +165,9 @@ class SettingsPageMixin:
         ap.content.addLayout(row)
         v.addWidget(ap)
 
+        self._indicator_switch = self._dictation_switch(
+            ap.content, "מחוון הקלטה בראש המסך", "recording_indicator", False)
+
         # sound
         r1 = QHBoxLayout()
         r1.addWidget(self._plain("הפעל צלילים"))
@@ -883,6 +886,8 @@ class SettingsPageMixin:
                 toggle.blockSignals(True)
                 toggle.setChecked(before)
                 toggle.blockSignals(False)
+            elif key == "recording_indicator":
+                self.ui.refresh_indicator()
             if self.ui.cloud_supported:
                 self._refresh_cloud()
         toggle.toggled.connect(change)

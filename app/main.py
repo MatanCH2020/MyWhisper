@@ -645,10 +645,12 @@ class Mywishper(QObject):
         self._mark_used()
         with self._lock:
             if self._state == State.TRANSCRIBING:
+                self.ui.feedback("busy")
                 return
             if not self.transcriber.is_loaded():
                 if not self._model_ever_ready:
                     self._start_load_async()
+                    self.ui.feedback("loading")
                     # First-ever load may still be downloading — don't record yet.
                     self.tray.notify("MyWhisper",
                                      "מודל התמלול עדיין נטען — נסה שוב בעוד רגע.")
@@ -665,6 +667,7 @@ class Mywishper(QObject):
                     self._stop_and_transcribe()
             except SecureInput:
                 self.cancel_recording()
+                self.ui.feedback("blocked")
                 self._dictation_notice("MyWhisper", "ההכתבה בוטלה בשדה סיסמה.")
             except MicrophoneUnavailable as error:
                 self._recover_from_error(str(error))
@@ -690,6 +693,7 @@ class Mywishper(QObject):
         self._state = State.IDLE
         self.tray.set_state("idle", "MyWhisper — שגיאה")
         self.ui.set_overlay_state("idle")
+        self.ui.feedback("microphone")
         sounds.error()
         self.tray.notify(
             "MyWhisper — בעיית מיקרופון",
@@ -730,9 +734,9 @@ class Mywishper(QObject):
         self.recorder.start()
         self._state = State.RECORDING
         self.tray.set_state("recording", "MyWhisper — מקליט...")
+        self.ui.set_overlay_state("recording")
         if self.config.get("live_dictation") is True:
             self._live = LiveSession(self, self._destination_guard)
-        self.ui.set_overlay_state("recording")
         sounds.start_recording()
         # Esc cancels the recording without transcribing (registered only while
         # recording, so Esc behaves normally the rest of the time). Runs on the
@@ -780,6 +784,7 @@ class Mywishper(QObject):
             sounds.stop_recording()
             self.tray.set_state("idle", "MyWhisper — מוכן")
             self.ui.set_overlay_state("idle")
+            self.ui.feedback("cancelled")
             log.info("Recording cancelled (Esc).")
 
     def _auto_stop(self):
@@ -832,6 +837,7 @@ class Mywishper(QObject):
             cloud_request = (not IS_MAC and self.config.get("chatgpt_enabled") is True,
                              self.config.get("chatgpt_model", ""), None)
         cloud, cloud_model, generation = cloud_request
+        outcome = "error"
         try:
             text = self.transcriber.transcribe(
                 audio, hotwords=corrections.bias_terms(),
@@ -839,6 +845,7 @@ class Mywishper(QObject):
             if text:
                 logical = corrections.apply(text)
                 if any(screen(t, final=True) != "allow" for t in (text, logical)):
+                    outcome = "blocked"
                     self._dictation_notice("MyWhisper", "זוהה חשש למידע רגיש. התמלול לא נשמר.")
                     return
                 original = logical
@@ -850,6 +857,7 @@ class Mywishper(QObject):
                         {"generation": generation} if generation is not None else {}))
                     logical = edit.text
                     if screen(logical, final=True) != "allow":
+                        outcome = "blocked"
                         self._dictation_notice("MyWhisper", "זוהה חשש למידע רגיש. התמלול לא נשמר.")
                         return
                     if edit.status in ("quota", "ineligible", "authorization", "unsupported"):
@@ -862,8 +870,9 @@ class Mywishper(QObject):
                                     edit.status, "העריכה לא הושלמה")
                         self._dictation_notice("MyWhisper — חזרה לתמלול מקומי",
                                                hint + " — התוצאה היא התמלול המקומי, ללא עיבוד ענן.", duration_ms=8000)
-                history.add(logical, **({"original_text": original, "edit_status": edit.status,
+                saved = history.add(logical, **({"original_text": original, "edit_status": edit.status,
                                         "edit_ms": edit.elapsed_ms, "edit_model": edit.model} if edit else {}))
+                outcome = "save_error" if saved is False else "history"
                 # Refresh an open history page so the new card appears on its
                 # own (no-op when the window is closed / hidden).
                 self.ui.notify_transcription()
@@ -895,6 +904,7 @@ class Mywishper(QObject):
                     self._dictation_notice("MyWhisper — הטקסט מוכן", "החלון הפעיל השתנה. הטקסט ממתין בהיסטוריה.")
                     log.info("Transcription saved; destination changed before paste")
                 else:
+                    outcome = "save_error" if saved is False else "done"
                     log.info("Transcription delivered (%d characters)", len(logical))
             else:
                 log.info("(empty transcription)")
@@ -902,6 +912,7 @@ class Mywishper(QObject):
                     sounds.error()
                 diagnostic = getattr(self.transcriber, "last_diagnostics", {})
                 silent = isinstance(diagnostic, dict) and diagnostic.get("silent", False)
+                outcome = "silent" if silent else "empty"
                 self._dictation_notice(
                     "MyWhisper — קלט שקט" if silent else "MyWhisper — לא זוהה דיבור",
                     ("לא התקבל קול מהמיקרופון. בדוק חיבור, השתקה ובחירת מיקרופון בהגדרות."
@@ -914,6 +925,8 @@ class Mywishper(QObject):
             self._dictation_notice("MyWhisper — התמלול לא הושלם",
                              "אפשר לנסות שוב. אם הטקסט כבר נשמר, הוא זמין בהיסטוריה.", "warning")
         finally:
+            if destination and not getattr(self, "_fullscreen_paused", False):
+                self.ui.feedback(outcome)
             self._worker_finished.emit()
 
     def _dictation_notice(self, *args, **kwargs):
@@ -1079,6 +1092,7 @@ class Mywishper(QObject):
         if paused:
             self.hotkeys.pause()
             self._hotkey_ready = False
+            self.ui.feedback("hide")
             self.ui.set_overlay_state("idle")
             self.tray.set_state("paused", "MyWhisper — מושהה במסך מלא (הקלטה כבויה)")
             if getattr(self, "_live", None):

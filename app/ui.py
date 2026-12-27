@@ -26,6 +26,7 @@ from widgets import FramelessWindow, NavRail, TitleBar
 HISTORY_PAGE = 25
 MAX_HISTORY_CARDS = HISTORY_PAGE  # first page; grows via _page_limit
 
+from indicator import RecordingIndicator
 from overlay import Overlay  # re-export for existing UI callers
 
 
@@ -854,6 +855,7 @@ class AppUI(QObject):
     open_settings / request_quit (marshaled to the main thread via signals)."""
 
     _overlay_sig = Signal(str)
+    _feedback_sig = Signal(str)
     _settings_sig = Signal()
     _quit_sig = Signal()
     _history_sig = Signal()
@@ -930,6 +932,8 @@ class AppUI(QObject):
         self._win = None
 
         self._overlay_sig.connect(self._set_overlay_on_main)
+        self._indicator = None
+        self._feedback_sig.connect(self._show_feedback)
         self._overlay.mode.selected.connect(self.select_mode)
         self._mode_timer = QTimer(self)
         self._mode_timer.timeout.connect(self.refresh_modes)
@@ -983,8 +987,26 @@ class AppUI(QObject):
         if self._win is not None and isValid(self._win):
             self._win.mode_selector.update_status(status, busy=busy, supported=self.cloud_supported)
 
+    def refresh_indicator(self):
+        self._show_feedback(self._overlay.state)
+
+    def feedback(self, state):
+        self._feedback_sig.emit(state)
+
+    def _show_feedback(self, state):
+        if state == "hide" or self.config.get("recording_indicator") is not True:
+            if self._indicator is not None:
+                self._indicator.reset()
+            return
+        if self._indicator is None:
+            if state == "idle":
+                return
+            self._indicator = RecordingIndicator(self.level_provider)
+        self._indicator.show_status(state)
+
     def _set_overlay_on_main(self, state):
         self._overlay.set_state(state)
+        self._show_feedback(state)
         self.refresh_modes()
 
     def _show_window(self):

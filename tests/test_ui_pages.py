@@ -46,6 +46,62 @@ class PagesTest(unittest.TestCase):
         qapp.processEvents()
         return ui, window
 
+    def test_quiet_indicator_is_optional_and_never_activates(self):
+        ui, w = self.settings()
+        ui.config["sounds"] = False
+        ui.level_provider = Mock(return_value=.75)
+        ui.set_overlay_state("recording")
+        self.assertIsNone(ui._indicator)
+        w._indicator_switch.click()
+        self.assertTrue(ui.config["recording_indicator"])
+        self.assertFalse(ui.config["sounds"])
+        meter = ui._indicator
+        self.addCleanup(meter.deleteLater)
+        self.addCleanup(meter.reset)
+        self.assertTrue(meter.isVisible())
+        self.assertFalse(ui._overlay.isVisible())
+        self.assertTrue(meter.windowFlags() & Qt.WindowDoesNotAcceptFocus)
+        self.assertTrue(meter.windowFlags() & Qt.WindowTransparentForInput)
+        self.assertTrue(meter.testAttribute(Qt.WA_ShowWithoutActivating))
+        meter._sample()
+        self.assertEqual(meter._level, .75)
+        start = meter._started
+        ui.feedback("detached")
+        self.assertEqual(start, meter._started)
+        self.assertIn("להיסטוריה", meter.accessibleName())
+        ui.feedback("private synthetic text")
+        self.assertEqual(meter.state, "detached")
+        ui.set_overlay_state("transcribing")
+        self.assertFalse(meter._meter.isActive())
+        ui.set_overlay_state("polishing")
+        ui.feedback("busy")
+        self.assertIn("עדיין", meter.accessibleName())
+        ui.feedback("history")
+        ui.set_overlay_state("idle")
+        self.assertTrue(meter.isVisible())
+        self.assertTrue(meter._timeout.isActive())
+        ui.set_overlay_state("recording")
+        self.assertFalse(meter._timeout.isActive())
+        self.assertTrue(meter._meter.isActive())
+        w._indicator_switch.click()
+        self.assertFalse(meter._meter.isActive())
+        self.assertFalse(meter.isVisible())
+
+    def test_indicator_result_expires_and_fullscreen_hides_immediately(self):
+        ui = controller()
+        ui.config["recording_indicator"] = True
+        ui.feedback("empty")
+        meter = ui._indicator
+        self.addCleanup(meter.deleteLater)
+        self.assertEqual(meter.accessibleName(), "לא זוהה דיבור")
+        meter._timeout.start(1)
+        QTest.qWait(50)
+        self.assertFalse(meter.isVisible())
+        ui.feedback("cancelled")
+        ui.feedback("hide")
+        self.assertFalse(meter.isVisible())
+        self.assertFalse(meter._timeout.isActive())
+
     def test_live_consent_fits_minimum_window_and_needs_an_explicit_click(self):
         from PySide6.QtWidgets import QLabel, QPushButton
         ui, w = self.settings()

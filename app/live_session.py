@@ -216,7 +216,7 @@ class LiveSession(QObject):
             self.draft.field.close()
         self.app._live = None
 
-    def _fail(self, reason):
+    def _fail(self, reason, outcome="error"):
         if not self.active:
             return
         self.cancel()
@@ -224,12 +224,14 @@ class LiveSession(QObject):
             self.app.cancel_recording()
         else:
             self.app._finish_transcription()
+        if not self.background:
+            self.app.ui.feedback(outcome)
         self.app._dictation_notice("MyWhisper", reason)
 
     def _screen(self, *texts, final=False):
         decisions = [screen(t, final=final) for t in set(texts) if t]
         if "block" in decisions:
-            self._fail("זוהה חשש למידע רגיש. ההכתבה נעצרה ולא נשמרה.")
+            self._fail("זוהה חשש למידע רגיש. ההכתבה נעצרה ולא נשמרה.", "blocked")
             return False
         self.held = "hold" in decisions
         if self.held:
@@ -319,12 +321,23 @@ class LiveSession(QObject):
             return
         self.status = state
         self.app.ui.live_confirmation(self.action if self.confirming else None)
+        if self.stopping:
+            return
+        if self.held:
+            key, label = "privacy", "בודק פרטיות"
+        elif self.copy_only:
+            key, label = "clipboard", "מקליט ללוח"
+        elif self.draft.detached:
+            key, label = "detached", "ממשיך בהיסטוריה"
+        elif self.draft.paused:
+            key, label = "paused", "ממתין לשדה"
+        elif self.draft.insert_only:
+            key, label = "deferred", "מקליט להוספה בסיום"
+        else:
+            key, label = "recording", "מקליט בשדה הפעיל"
+        self.app.ui.feedback(key)
         tray = getattr(self.app, "tray", None)
-        if tray and not self.stopping:
-            label = ("בודק פרטיות" if self.held else "מקליט ללוח" if self.copy_only else
-                     "ממשיך בהיסטוריה" if self.draft.detached else
-                     "ממתין לשדה" if self.draft.paused else
-                     "מקליט להוספה בסיום" if self.draft.insert_only else "מקליט בשדה הפעיל")
+        if tray:
             tray.set_state("recording", "MyWhisper — " + label)
 
     def _enqueue(self, start, stop):
@@ -431,7 +444,7 @@ class LiveSession(QObject):
     def _save_result(self, text):
         if text:
             original = joined(self.parts)
-            history.add(text, **({"original_text": original, "edit_status": "edited"}
+            saved = history.add(text, **({"original_text": original, "edit_status": "edited"}
                                  if original != text else {}))
             self.app.ui.notify_transcription()
             if self.config.get("clipboard_history", True) and clips.add_text(text) is not None:
@@ -447,9 +460,16 @@ class LiveSession(QObject):
                 copy = ""
             if (copy and screen(copy, final=True) == "allow" and self.initial_clip is not None
                     and clipboard_generation() == self.initial_clip and self.app.ui.copy_to_clipboard(copy)):
+                self.app.ui.feedback("copied" if self.copy_only else "remainder")
                 self.app._dictation_notice("MyWhisper", "התמלול הועתק ללוח." if self.copy_only
                                            else "רק המשך ההכתבה הועתק ללוח.")
-            elif draft.detached or draft.paused:
+            elif saved is False:
+                self.app.ui.feedback("save_error")
+            elif draft.detached or draft.paused or draft.uncertain:
+                self.app.ui.feedback("history")
                 self.app._dictation_notice("MyWhisper", "התמלול זמין בהיסטוריה. הלוח לא השתנה.")
+            else:
+                self.app.ui.feedback("done")
         elif not self.background:
+            self.app.ui.feedback("empty")
             self.app._dictation_notice("MyWhisper", "לא זוהה דיבור")

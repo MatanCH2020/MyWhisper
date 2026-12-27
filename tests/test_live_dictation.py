@@ -393,6 +393,22 @@ class SessionTests(unittest.TestCase):
         self.session = self.app._live = LiveSession(self.app, self.guard, target=self.field)
         return self.session
 
+    def test_indicator_distinguishes_lost_field_from_completion(self):
+        s = self.start()
+        self.app.ui.feedback.assert_called_with("recording")
+        s.draft.detach("ack_timeout")
+        s._status()
+        self.app.ui.feedback.assert_called_with("detached")
+        s._decoded(Segment(0, "דני", True, 150, True))
+        self.app.ui.feedback.assert_called_with("history")
+
+    def test_indicator_never_reports_empty_or_failed_save_as_success(self):
+        self.start()._save_result("")
+        self.app.ui.feedback.assert_called_with("empty")
+        self.history.return_value = False
+        self.session._save_result("בדיקה")
+        self.app.ui.feedback.assert_called_with("save_error")
+
     def test_no_cloud_or_intermediate_history(self):
         s = self.start()
         s._decoded(Segment(0, "דניאל", False, 100))
@@ -403,6 +419,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.field.value.text, "קיים דני")
         self.history.assert_called_once_with("דני")
         self.clips.assert_called_once_with("דני")
+        self.app.ui.feedback.assert_called_with("done")
         self.assertIsNone(s.ticket)
 
     def test_no_edit_target_copies_only_the_final_version(self):
@@ -414,6 +431,7 @@ class SessionTests(unittest.TestCase):
         self.app.ui.copy_to_clipboard.assert_not_called()
         s._decoded(Segment(0, "דני", True, 150, True))
         self.app.ui.copy_to_clipboard.assert_called_once_with("דני")
+        self.app.ui.feedback.assert_called_with("copied")
 
     def test_missing_target_preserves_intervening_user_copy(self):
         self.enterContext(patch("live_session.clipboard_generation", side_effect=[35, 36]))
