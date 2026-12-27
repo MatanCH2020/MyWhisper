@@ -120,6 +120,20 @@ class FieldTest(unittest.TestCase):
         self.assertEqual(field.value.text, "קיים דני ניפגש")
         self.assertEqual(field.writes, 1)
 
+    def test_prosemirror_can_revise_only_its_own_text(self):
+        for original in ("", "טקסט קיים"):
+            field = Field(original)
+            field.whole_draft = True
+            field.replace = Mock(wraps=field.replace)
+            d = Draft(field, Guard())
+            d.update("בדיקת הכתבה")
+            d.update("בדיקת תמלול")
+            self.assertGreaterEqual(field.replace.call_args.args[1], len(original))
+            self.assertTrue(field.value.text.startswith(original))
+            self.assertTrue(field.value.text.endswith("בדיקת תמלול"))
+            d.cancel()
+            self.assertEqual(field.value.text, original)
+
     def test_insert_only_final_once(self):
         field = Field("שלום", insert_only=True)
         d = Draft(field, Guard())
@@ -332,6 +346,34 @@ class SessionTests(unittest.TestCase):
         self.history.assert_called_once_with("דני")
         self.clips.assert_called_once_with("דני")
         self.assertIsNone(s.ticket)
+
+    def test_no_edit_target_copies_only_the_final_version(self):
+        self.enterContext(patch("live_session.clipboard_generation", return_value=701))
+        self.enterContext(patch("live_session.current_field", return_value=None))
+        self.field = None
+        s = self.start()
+        s._decoded(Segment(0, "דניאל", False, 100))
+        self.assertFalse(self.panel.isVisible())
+        self.app.ui.copy_to_clipboard.assert_not_called()
+        s._decoded(Segment(0, "דני", True, 150, True))
+        self.app.ui.copy_to_clipboard.assert_called_once_with("דני")
+        self.assertFalse(self.panel.isVisible())
+
+    def test_missing_target_preserves_intervening_user_copy(self):
+        self.enterContext(patch("live_session.clipboard_generation", side_effect=[35, 36]))
+        self.enterContext(patch("live_session.current_field", return_value=None))
+        self.field = None
+        self.start()._decoded(Segment(0, "שלום", True, 140, True))
+        self.app.ui.copy_to_clipboard.assert_not_called()
+        self.history.assert_called_once_with("שלום")
+
+    def test_missing_target_does_not_copy_sensitive_or_cancelled_text(self):
+        self.enterContext(patch("live_session.current_field", return_value=None))
+        self.field = None
+        self.start().cancel()
+        self.start()._decoded(Segment(0, "sk-proj-" + "X"*32, True, 140, True))
+        self.app.ui.copy_to_clipboard.assert_not_called()
+        self.history.assert_not_called()
 
     def test_recovery_copy_commands(self):
         s = self.start()

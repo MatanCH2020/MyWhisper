@@ -153,6 +153,11 @@ class Draft:
                 self.written = text
                 return
             lo, _, _ = difference(self.visible, value)
+            # ProseMirror can reject partial range selection during composition.
+            # Only expand a correction when this entire draft belongs to us.
+            if (getattr(self.field, "whole_draft", False) and lo < len(self.visible)
+                    and self.anchor == 0 and self.visible == self.expected.text and not self.manual):
+                lo = 0
             # Replace the changed suffix so the caret stays at the dictation end.
             if self._replace(self.anchor+lo, right, value[lo:]):
                 delta = len(value) - len(self.visible)
@@ -216,6 +221,19 @@ class SecureInput(Exception):
 
 
 def current_field(guard):
+    probing = hasattr(guard, "probing_edit")
+    if probing:
+        guard.probing_edit = True
+    try:
+        return _locate_field(guard)
+    finally:
+        if probing:
+            guard.probing_edit = False
+            if guard.pending_name_change and not guard.verified_accessible_edit:
+                guard.changed.set()
+
+
+def _locate_field(guard):
     try:
         if sys.platform == "win32":
             from win_live import ProtectedField, WinField
@@ -224,8 +242,15 @@ def current_field(guard):
             except ProtectedField:
                 raise SecureInput from None
             except ValueError:
-                from browser_live import BrowserField
-                return BrowserField()
+                from uia_live import AccessibleField
+                try:
+                    field = AccessibleField(guard.window)
+                    if field.chrome and field.document and field.frame:
+                        guard.verified_accessible_edit = True
+                    return field
+                except ValueError:
+                    from browser_live import BrowserField
+                    return BrowserField()
         if sys.platform == "darwin":
             from mac_live import MacField
             return MacField(guard.window)

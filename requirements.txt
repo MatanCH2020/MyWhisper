@@ -8,6 +8,7 @@ cffi==2.0.0
 cryptography==50.0.2
 click==8.4.1
 colorama==0.4.6
+comtypes==1.4.12; sys_platform == "win32"
 ctranslate2==4.8.0
 faster-whisper==1.2.1
 filelock==3.29.1

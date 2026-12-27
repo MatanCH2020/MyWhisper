@@ -33,6 +33,18 @@ def joined(parts):
     return " ".join(x.strip() for x in parts if x.strip())
 
 
+def clipboard_generation():
+    """Never read clipboard contents to decide whether to write."""
+    import sys
+    if sys.platform == "win32":
+        import ctypes
+        return ctypes.windll.user32.GetClipboardSequenceNumber()
+    if sys.platform == "darwin":
+        import AppKit
+        return AppKit.NSPasteboard.generalPasteboard().changeCount()
+    return None
+
+
 class LiveSession(QObject):
     decoded = Signal(object)
     edited = Signal(object, object)
@@ -42,7 +54,10 @@ class LiveSession(QObject):
         self.app, self.panel, self.guard = app, panel, guard
         self.config = app.config
         display = corrections.format_bidi if self.config.get("bidi_isolate", True) else lambda s: s
+        self.initial_clip = clipboard_generation()
         self.draft = Draft(target if target is not None else current_field(guard), guard, display)
+        self.copy_only = self.draft.expected is None
+        self.updates = 0
         self.active = True
         self.background = self.stopping = self.final = self.held = False
         self.parts, self.raw, self.rendered = [], [], []
@@ -282,7 +297,10 @@ class LiveSession(QObject):
 
     def _render(self):
         if not self.background:
+            old = self.draft.written
             self.draft.update(joined(self.rendered))
+            if not self.draft.detached and old != self.draft.written:
+                self.updates += 1
             self._show()
 
     def _show(self):
@@ -294,6 +312,8 @@ class LiveSession(QObject):
             self.panel.show_text("מעבר לענן בהכתבה הנוכחית",
                                  "לשלוח ל־ChatGPT גם את מה שכבר הכתבת במצב מקומי?",
                                  ("confirm", "decline"))
+        elif self.copy_only:
+            self.panel.hide()
         elif self.draft.detached or self.draft.insert_only:
             actions = ("resume",) if (not self.stopping and self.draft.pending
                                       and self.draft.can_resume()) else ()
@@ -399,7 +419,15 @@ class LiveSession(QObject):
             self.app.ui.notify_transcription()
             if self.config.get("clipboard_history", True) and clips.add_text(text) is not None:
                 self.app._clips_changed.emit()
-            if self.draft.detached and not self.background:
+            if self.copy_only and not self.background:
+                if self.initial_clip is not None and clipboard_generation() == self.initial_clip:
+                    if self.app.ui.copy_to_clipboard(text):
+                        self.app._dictation_notice("MyWhisper", "אין שדה פעיל. התמלול הועתק ללוח.")
+                        return
+                self.app._dictation_notice("MyWhisper", "הלוח נשאר ללא שינוי. אפשר להעתיק מההיסטוריה.")
+            elif self.draft.detached and not self.background:
                 self.panel.recovery(text, self.draft.pending, self.draft.uncertain)
+            elif not self.background:
+                log.info("Live field completed: verified_updates=%d", self.updates)
         elif not self.background:
             self.app._dictation_notice("MyWhisper", "לא זוהה דיבור")
