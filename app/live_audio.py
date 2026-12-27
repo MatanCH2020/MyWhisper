@@ -150,14 +150,25 @@ class LiveDecoder:
                     words = re.findall(r"\w+", self.preview.casefold())
                     if words == re.findall(r"\w+", check.casefold())[:len(words)]:
                         text = check
+            new_tail = text and text != self.preview
             self.preview = ""
             if text or self.last or complete:
                 # At most one bounded, full-context pass for split short clips.
                 reconciled = ""
                 if complete and self.index and self.reference:
+                    if new_tail:
+                        # Do not hold the last words behind the optional second
+                        # pass. This is still a preview of the same segment:
+                        # no history, clipboard or new cloud request yet.
+                        yield Segment(self.index, text, False, self.offset + end)
                     joined = np.concatenate([a.reshape(-1) for a in self.reference])
-                    reconciled = self.model.transcribe(resample_capture(joined, self.rate), **self.options)
                     self.reference.clear()
+                    try:
+                        reconciled = self.model.transcribe(resample_capture(joined, self.rate), **self.options)
+                    except (RuntimeError, ValueError, OSError):
+                        # All individual segments have already been decoded.
+                        # A failed optional pass must not discard them.
+                        reconciled = ""
                 yield Segment(self.index, text, True, self.offset + end, complete, reconciled, forced)
                 self.index += 1
             if complete:

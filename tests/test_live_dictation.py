@@ -347,6 +347,32 @@ class LiveAudioTests(unittest.TestCase):
             self.assertTrue(final.final)
             self.assertEqual(len(model.transcribe.call_args.args[0]), 12000)
 
+    def test_new_tail_is_visible_before_the_second_full_pass(self):
+        model = Mock(device="cuda")
+        model.transcribe.side_effect = ["מחר", "בבוקר", "מחר בבוקר."]
+        decoder = LiveDecoder(model, 16000)
+        voice = np.ones(8000, dtype="float32")
+        first, = decoder.feed([voice, np.zeros(12800, dtype="float32")])
+        self.assertTrue(first.closed)
+        updates = decoder.feed([voice], final=True)
+        tail = next(updates)
+        self.assertEqual(tail, Segment(1, "בבוקר", False, 28800))
+        self.assertEqual(model.transcribe.call_count, 2)
+        final, = updates
+        self.assertEqual(final, Segment(1, "בבוקר", True, 28800, True, "מחר בבוקר."))
+
+    def test_optional_second_pass_failure_preserves_completed_local_segments(self):
+        model = Mock(device="cuda")
+        model.transcribe.side_effect = ["מחר", "בבוקר", RuntimeError("synthetic")]
+        decoder = LiveDecoder(model, 16000)
+        voice = np.ones(8000, dtype="float32")
+        list(decoder.feed([voice, np.zeros(12800, dtype="float32")]))
+        final = list(decoder.feed([voice], final=True))[-1]
+        self.assertTrue(final.final)
+        self.assertEqual(final.text, "בבוקר")
+        self.assertEqual(final.reconciled, "")
+        self.assertFalse(decoder.reference)
+
     def test_early_words_then_pause(self):
         model = Mock()
         model.transcribe.return_value = "שלום"
@@ -427,6 +453,23 @@ class SessionTests(unittest.TestCase):
     def start(self):
         self.session = self.app._live = LiveSession(self.app, self.guard, target=self.field)
         return self.session
+
+    def test_stopped_session_shows_tail_while_only_final_result_can_be_saved_or_edited(self):
+        self.enable(False)
+        s = self.start()
+        s._decoded(Segment(0, "מחר", True, 100))
+        s.stop([], False)
+        s._decoded(Segment(1, "בבוקר", False, 200))
+        self.assertEqual(self.field.value.text, "קיים מחר בבוקר")
+        self.history.assert_not_called()
+        self.clips.assert_not_called()
+        self.assertIsNone(s.ticket)
+        s._decoded(Segment(1, "בבוקר", True, 200, True, "מחר בבוקר."))
+        self.assertEqual(s.ticket.source, "מחר בבוקר.")
+        s._edited(s.ticket, EditResult("מחר בבוקר.", "unchanged"))
+        self.assertEqual(self.field.value.text, "קיים מחר בבוקר.")
+        self.history.assert_called_once_with("מחר בבוקר.")
+        self.clips.assert_called_once_with("מחר בבוקר.")
 
     def test_indicator_distinguishes_lost_field_from_completion(self):
         s = self.start()
