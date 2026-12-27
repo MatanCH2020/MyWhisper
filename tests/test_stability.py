@@ -9,6 +9,8 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
+import numpy as np
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 from PySide6.QtCore import QObject
@@ -252,6 +254,91 @@ class LifecycleTest(unittest.TestCase):
             a.toggle()
             a._stop_and_transcribe.assert_called_once()
         a._start_load_async.assert_called_once()
+
+    def _stop_during_live_binding(self, *, fullscreen=False, secure=False, early=False):
+        a = self.app
+        a._lock = threading.RLock()
+        a.config.update(live_dictation=True, clipboard_history=False)
+        a._live = None
+        a._worker = MagicMock()
+        stream = MagicMock()
+        samples = np.ones((8000, 1), dtype="float32")
+        a.recorder = recorder.Recorder()
+
+        def start():
+            if early:
+                a.toggle()
+            a.recorder._stream = stream
+            a.recorder._capture_rate = 16000
+            a.recorder.recording = True
+            a.recorder._callback(samples, len(samples), None, None)
+
+        def bind(guard):
+            # Simulate WM_HOTKEY dispatched inside a nested COM message loop.
+            if not early:
+                a.toggle()
+            if fullscreen:
+                with patch("main.foreground_is_fullscreen", return_value=True):
+                    a._sync_fullscreen()
+            if secure:
+                raise main.SecureInput
+            return field
+
+        from live_field import Snapshot
+        from live_audio import Segment
+        field = MagicMock(insert_only=False)
+        field.snapshot.return_value = Snapshot("", 0, 0)
+        with patch.object(a.recorder, "start", side_effect=start), \
+                patch("main.DestinationGuard") as destination, patch("main.clipboard_generation"), \
+                patch("live_session.current_field", side_effect=bind), \
+                patch("live_session.AudioWorker") as worker, patch("live_session.history.add") as save, \
+                patch("live_session.corrections.apply", side_effect=lambda text: text), \
+                patch("live_session.corrections.bias_terms", return_value=""), \
+                patch("live_session.corrections.english_terms", return_value=[]):
+            a.toggle()
+            self.assertIsNone(a._opening_live)
+            self.assertFalse(a.recorder.recording)
+            stream.stop.assert_called_once()
+            stream.close.assert_called_once()
+            a._worker.assert_not_called()
+            self.assertIsNone(a._esc_hook)
+            if secure:
+                worker.assert_not_called()
+                a.ui.feedback.assert_called_with("blocked")
+                save.assert_not_called()
+            else:
+                self.assertEqual(a._state, main.State.TRANSCRIBING)
+                self.assertTrue(a._live.stopping)
+                self.assertEqual(a._live.samples, len(samples))
+                chunks, final = worker.return_value.submit.call_args.args
+                self.assertTrue(final)
+                self.assertEqual(len(chunks), 1)
+                np.testing.assert_array_equal(chunks[0], samples[:, 0])
+                def write(expected, start, end, text):
+                    field.snapshot.return_value = Snapshot(text, len(text), len(text))
+                field.replace.side_effect = write
+                a._live._decoded(Segment(0, "המשפט הגיע בשלמותו", True, len(samples), True))
+                save.assert_called_once_with("המשפט הגיע בשלמותו")
+            if secure or fullscreen:
+                field.replace.assert_not_called()
+            else:
+                field.replace.assert_called_once()
+                self.assertEqual(field.snapshot().text, "המשפט הגיע בשלמותו")
+            self.assertIsNone(a._live)
+            self.assertEqual(a._state, main.State.IDLE)
+            destination.return_value.start.return_value.close.assert_called_once()
+
+    def test_stop_while_opening_microphone_does_not_start_a_second_capture(self):
+        self._stop_during_live_binding(early=True)
+
+    def test_stop_during_live_binding_delivers_once(self):
+        self._stop_during_live_binding()
+
+    def test_stop_during_live_binding_then_fullscreen_saves_only(self):
+        self._stop_during_live_binding(fullscreen=True)
+
+    def test_stop_during_live_binding_cannot_bypass_password_check(self):
+        self._stop_during_live_binding(secure=True)
 
     def test_extra_toggles_while_transcribing_are_ignored(self):
         self.app._state = main.State.TRANSCRIBING

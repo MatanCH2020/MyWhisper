@@ -646,6 +646,9 @@ class Mywishper(QObject):
             self.open_mac_setup()
             return
         log.info("Hotkey toggle triggered.")
+        if getattr(self, "_opening_live", None):
+            self._opening_live()
+            return
         self._mark_used()
         with self._lock:
             if self._state == State.TRANSCRIBING:
@@ -738,15 +741,43 @@ class Mywishper(QObject):
                 self.open_mac_setup()
                 raise MicrophoneUnavailable("יש לאשר גישה למיקרופון במסך הכנת ה־Mac.")
         self._classic_allowed = self._classic_identity()
-        self._destination_guard = DestinationGuard().start()
-        if self.config.get("live_dictation") is True:
-            self._destination_guard.initial_clip = clipboard_generation()
-        self.recorder.start()
-        self._state = State.RECORDING
-        self.tray.set_state("recording", "MyWhisper — מקליט...")
-        self.ui.set_overlay_state("recording")
-        if self.config.get("live_dictation") is True:
-            self._live = LiveSession(self, self._destination_guard)
+        live = self.config.get("live_dictation") is True
+        # UIA/COM can dispatch another WM_HOTKEY before LiveSession returns.
+        # Stop the device promptly, but keep its raw samples local until the
+        # destination (including password checks) has finished binding.
+        stopping = background = False
+        tail = error = None
+
+        def stop_while_opening(*, fullscreen=False):
+            nonlocal stopping, background, tail, error
+            stopping = True
+            background |= fullscreen
+            if self.recorder.recording and tail is None and error is None:
+                try:
+                    tail = self.recorder.stop(raw=True)
+                except Exception as exc:
+                    error = exc
+
+        self._opening_live = stop_while_opening if live else None
+        try:
+            self._destination_guard = DestinationGuard().start()
+            if live:
+                self._destination_guard.initial_clip = clipboard_generation()
+            self.recorder.start()
+            self._state = State.RECORDING
+            if stopping:
+                stop_while_opening()
+            self.tray.set_state("recording", "MyWhisper — מקליט...")
+            self.ui.set_overlay_state("recording")
+            if live:
+                self._live = LiveSession(self, self._destination_guard)
+        finally:
+            self._opening_live = None
+        if error is not None:
+            raise error
+        if stopping:
+            self._stop_and_transcribe(background=background, tail=tail)
+            return
         sounds.start_recording()
         # Esc cancels the recording without transcribing (registered only while
         # recording, so Esc behaves normally the rest of the time). Runs on the
@@ -776,7 +807,7 @@ class Mywishper(QObject):
     def cancel_recording(self):
         """Discard the current recording without transcribing (Esc)."""
         with self._lock:
-            if self._state == State.TRANSCRIBING or not self.recorder.recording:
+            if self._state != State.RECORDING:
                 return
             self._end_recording_hooks()
             if getattr(self, "_live", None):
@@ -786,7 +817,8 @@ class Mywishper(QObject):
                 guard.close()
                 self._destination_guard = None
             try:
-                self.recorder.stop()  # audio discarded
+                if self.recorder.recording:
+                    self.recorder.stop()  # audio discarded
             except Exception:
                 log.exception("Microphone failed while cancelling")
             finally:
@@ -809,11 +841,12 @@ class Mywishper(QObject):
                 log.exception("Microphone failed during automatic stop")
                 self._recover_from_error()
 
-    def _stop_and_transcribe(self, background=False):
+    def _stop_and_transcribe(self, background=False, *, tail=None):
         if getattr(self, "_live", None):
             self._state = State.TRANSCRIBING
             self._end_recording_hooks()
-            tail = self.recorder.stop(raw=True)
+            if tail is None:
+                tail = self.recorder.stop(raw=True)
             if not background:
                 sounds.stop_recording()
                 self.tray.set_state("transcribing", "MyWhisper — משלים תמלול...")
@@ -1120,7 +1153,9 @@ class Mywishper(QObject):
             self.tray.set_state("paused", "MyWhisper — מושהה במסך מלא (הקלטה כבויה)")
             if getattr(self, "_live", None):
                 self._live.suspend()
-            if self.recorder.recording:
+            if getattr(self, "_opening_live", None):
+                self._opening_live(fullscreen=True)
+            elif self.recorder.recording:
                 try:
                     self._stop_and_transcribe(background=True)
                 except Exception:
