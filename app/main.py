@@ -1,7 +1,7 @@
 """Mywishper — global Hebrew dictation for Windows.
 
 Press the global hotkey once to start recording, again to stop. The speech is
-transcribed locally. Live dictation targets a verified editor or a floating
+transcribed locally. Live dictation targets a verified editor without a floating
 preview. The optional classic mode uses one guarded paste at the end.
 """
 import ctypes
@@ -71,9 +71,8 @@ import sounds
 import safe_json
 import theme
 from config import load_config, save_config
-from live_session import LiveSession
+from live_session import LiveSession, clipboard_generation
 from live_field import SecureInput
-from live_panel import LivePanel
 from live_privacy import screen
 from recorder import Recorder, has_input_device, list_input_devices, MicMonitor, MicrophoneUnavailable
 if IS_MAC:
@@ -194,7 +193,6 @@ class Mywishper(QObject):
         self.ui.set_clip_paused = self._set_clip_paused
         self.ui.clear_clips = self._clear_clips
         self._live = None
-        self._live_panel = LivePanel(lambda text: self.ui.copy_to_clipboard(text))
         self.ui.clip_count = lambda: len(clips.load())
         self.ui.open_clips = lambda: self.show_clips(toggle=False)
         self.ui.copy_to_clipboard = lambda text: self._use_clip({"kind": "text", "text": text})
@@ -401,6 +399,9 @@ class Mywishper(QObject):
         except Exception:
             log.info("ChatGPT action %s did not complete", action)
             message = "החיבור לא הושלם. בדוק את האינטרנט ונסה שוב; התמלול ממשיך מקומית."
+        if (action in ("enable", "model") and getattr(self, "_state", None) == State.RECORDING
+                and not getattr(self, "_live", None)):
+            self._classic_consent()
         status = self._chatgpt_status()
         return {**status, "message": message,
                 "needs_welcome": status["eligible"] and not self.chatgpt.data.get("welcome_seen", False)}
@@ -696,21 +697,41 @@ class Mywishper(QObject):
             "ברירת המחדל בהגדרות הקול של מערכת ההפעלה. פרטים ביומן האפליקציה.",
             "warning")
 
+    def _classic_identity(self):
+        if not IS_MAC and self.config.get("chatgpt_enabled") is True:
+            return self.config.get("chatgpt_model", ""), self.chatgpt.generation
+        return None
+
+    def _classic_consent(self):
+        identity = self._classic_identity()
+        self._classic_allowed = None
+
+        def answer(key):
+            if self._state != State.RECORDING or identity != self._classic_identity():
+                return
+            if key == "confirm":
+                self._classic_allowed = identity
+            else:
+                self._set_chatgpt_enabled(False)
+            self.ui.live_confirmation(None)
+
+        self.ui.live_confirmation(answer if identity else None)
+
     def _start_recording(self):
         if IS_MAC:
             from macos_system import microphone_status
             if microphone_status() != 3:
                 self.open_mac_setup()
                 raise MicrophoneUnavailable("יש לאשר גישה למיקרופון במסך הכנת ה־Mac.")
-        self.recorder.start()
+        self._classic_allowed = self._classic_identity()
         self._destination_guard = DestinationGuard().start()
+        if self.config.get("live_dictation") is True:
+            self._destination_guard.initial_clip = clipboard_generation()
+        self.recorder.start()
         self._state = State.RECORDING
         self.tray.set_state("recording", "MyWhisper — מקליט...")
-        if hasattr(self, "_live_panel"):
-            self._live_panel.reset()
         if self.config.get("live_dictation") is True:
-            self._live = LiveSession(self, self._live_panel, self._destination_guard)
-        self.ui._overlay.live = bool(getattr(self, "_live", None))
+            self._live = LiveSession(self, self._destination_guard)
         self.ui.set_overlay_state("recording")
         sounds.start_recording()
         # Esc cancels the recording without transcribing (registered only while
@@ -729,6 +750,8 @@ class Mywishper(QObject):
 
     def _end_recording_hooks(self):
         """Remove the Esc hotkey and the auto-stop timer (recording is over)."""
+        if hasattr(getattr(self, "ui", None), "live_confirmation"):
+            self.ui.live_confirmation(None)
         if self._esc_hook is not None:
             self._esc_hook.stop()
             self._esc_hook = None
@@ -795,9 +818,9 @@ class Mywishper(QObject):
             self.tray.set_state("transcribing", "MyWhisper — מתמלל...")
             self.ui.set_overlay_state("transcribing")
         # Run the heavy work off the hotkey thread so the UI stays responsive.
-        cloud_request = (False, "", None) if IS_MAC or self.config.get("chatgpt_enabled") is not True else (
-            self.config.get("chatgpt_enabled") is True,
-            self.config.get("chatgpt_model", ""), self.chatgpt.generation)
+        identity = self._classic_identity()
+        cloud_request = ((True, *identity) if identity and identity == getattr(self, "_classic_allowed", None)
+                         else (False, "", None))
         threading.Thread(target=self._worker, args=(audio, destination, cloud_request), daemon=True).start()
 
     def _worker(self, audio, destination=None, cloud_request=None):
@@ -1095,8 +1118,6 @@ class Mywishper(QObject):
             self.tray.notify("MyWhisper", "יש להמתין לסיום הפעולה לפני יציאה או עדכון.")
             return
         self._closing = True
-        if hasattr(self, "_live_panel"):
-            self._live_panel.reset()
         if not IS_MAC:
             self._cloud_timer.stop()
             self.chatgpt.close()

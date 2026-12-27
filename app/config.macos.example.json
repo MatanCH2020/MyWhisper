@@ -12,6 +12,7 @@
   "restore_clipboard": true,
   "clipboard_restore_delay": 0.5,
   "live_dictation": true,
+  "smart_style": true,
   "chatgpt_live_rewrite": false,
   "live_rewrite_account": "",
   "max_record_seconds": 600,

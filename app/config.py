@@ -29,6 +29,7 @@ DEFAULTS = {
     "restore_clipboard": True,
     "clipboard_restore_delay": 0.5,  # seconds; raise for apps slow to consume paste
     "live_dictation": True,
+    "smart_style": True,
     "chatgpt_live_rewrite": False,
     "live_rewrite_account": "",
     "max_record_seconds": 600,       # auto-stop cap for a forgotten recording; 0 = off

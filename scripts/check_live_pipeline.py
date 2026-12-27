@@ -14,7 +14,6 @@ from PySide6.QtWidgets import QApplication
 from config import DEFAULTS
 from recorder import Recorder
 from live_session import LiveSession
-from live_panel import LivePanel
 from browser_live import BrowserField
 from transcriber import Transcriber
 from faster_whisper.audio import decode_audio
@@ -39,12 +38,11 @@ def trial(qt, model, path, bulk):
     app = SimpleNamespace(recorder=mic, config=dict(DEFAULTS, bidi_isolate=False, clipboard_history=False),
                           transcriber=model, ui=Mock(), _finish_transcription=Mock(),
                           _dictation_notice=Mock(), cancel_recording=Mock())
-    panel = LivePanel(Mock())
     with (patch("live_session.history.add") as save,
           patch("live_session.corrections.apply", side_effect=lambda s: s),
           patch("live_session.corrections.english_terms", return_value=[]),
           patch("live_session.corrections.bias_terms", return_value="")):
-        session = app._live = LiveSession(app, panel, SimpleNamespace(unchanged=lambda: True),
+        session = app._live = LiveSession(app, SimpleNamespace(unchanged=lambda: True),
                                           target=BrowserField())
         assert not session.draft.detached
         began = time.monotonic()

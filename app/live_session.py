@@ -7,12 +7,13 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from platform_support import IS_MAC
 import clips
 import corrections
 import history
 from live_audio import AudioWorker, LiveDecoder
 from live_field import Draft, current_field
-from live_privacy import live_consent, screen
+from live_privacy import STYLES, live_consent, preserves_literals, screen
 
 log = logging.getLogger("live")
 _RETROACTIVE = re.compile(r"(?:בעצם|סליחה|התכוונתי|תיקון|במקום|תנסח|נסח|תכתוב|תכתוב מחדש|"
@@ -26,6 +27,8 @@ class Request:
     source: str
     revision: int
     identity: tuple
+    profile: str
+    prior: tuple
     cancelled: threading.Event = field(default_factory=threading.Event)
 
 
@@ -38,7 +41,7 @@ def clipboard_generation():
     import sys
     if sys.platform == "win32":
         import ctypes
-        return ctypes.windll.user32.GetClipboardSequenceNumber()
+        return ctypes.windll.user32.GetClipboardSequenceNumber() or None
     if sys.platform == "darwin":
         import AppKit
         return AppKit.NSPasteboard.generalPasteboard().changeCount()
@@ -49,15 +52,21 @@ class LiveSession(QObject):
     decoded = Signal(object)
     edited = Signal(object, object)
 
-    def __init__(self, app, panel, guard, *, target=None):
+    def __init__(self, app, guard, *, target=None):
         super().__init__()
-        self.app, self.panel, self.guard = app, panel, guard
+        self.app, self.guard = app, guard
         self.config = app.config
         display = corrections.format_bidi if self.config.get("bidi_isolate", True) else lambda s: s
-        self.initial_clip = clipboard_generation()
+        self.initial_clip = (guard.initial_clip if hasattr(guard, "initial_clip") else clipboard_generation())
         self.draft = Draft(target if target is not None else current_field(guard), guard, display)
-        self.copy_only = self.draft.expected is None
-        self.updates = 0
+        field = self.draft.field
+        self.copy_only = field is None
+        style = getattr(field, "profile", "neutral")
+        self.profile = (style if isinstance(style, str) and style in STYLES
+                        and self.config.get("smart_style", True) is True else "neutral")
+        self.single_line = bool(getattr(field, "single_line", False))
+        self.status = None
+        self.edit_floor = 0
         self.active = True
         self.background = self.stopping = self.final = self.held = False
         self.parts, self.raw, self.rendered = [], [], []
@@ -73,8 +82,6 @@ class LiveSession(QObject):
         self.permitted = bool(self.identity)
         self.live = self._live_allowed()
         self.confirming = False
-        self.panel.reset()
-        self.panel.action.connect(self.action)
         self.decoded.connect(self._decoded)
         self.edited.connect(self._edited)
         self.timer = QTimer(self)
@@ -86,11 +93,11 @@ class LiveSession(QObject):
         self.samples += sum(c.size for c in chunks)
         self.worker.submit(chunks)
         self.timer.start(80)
-        self._show()
+        self._status()
 
     def _identity(self):
         auth = getattr(self.app, "chatgpt", None)
-        if auth is not None and self.config.get("chatgpt_enabled") is True:
+        if not IS_MAC and auth is not None and self.config.get("chatgpt_enabled") is True:
             with auth.lock:
                 if auth.enabled:
                     return (auth.generation, auth.data.get("active", ""), self.config.get("chatgpt_model", ""))
@@ -117,22 +124,12 @@ class LiveSession(QObject):
         if self.live and not self._live_allowed():
             self._cancel_request()
             self.live = False
-        if self.confirming:
-            self._show()
+        self._status()
 
     def action(self, key):
         if not self.active or self.stopping:
             return
-        if key == "resume" and not self.held and self.draft.can_resume():
-            # A new guard is needed for every explicit return, even to the same HWND.
-            new_guard = type(self.guard)().start()
-            if new_guard.unchanged() and self.draft.can_resume():
-                self.guard.close()
-                self.guard = self.draft.guard = self.app._destination_guard = new_guard
-                self.draft.resume(joined(self.rendered))
-            else:
-                new_guard.close()
-        elif key in ("confirm", "decline") and self.confirming:
+        if key in ("confirm", "decline") and self.confirming:
             if self._identity() != self.identity:
                 self.sync_mode()
                 return
@@ -146,7 +143,7 @@ class LiveSession(QObject):
             else:
                 self.app._set_chatgpt_enabled(False)
                 self.sync_mode()
-        self._show()
+        self._status()
 
     def tick(self):
         if not self.active:
@@ -162,8 +159,11 @@ class LiveSession(QObject):
                 self.samples += sum(c.size for c in chunks)
                 self.worker.submit(chunks)
             if not self.background:
+                retry = self.draft.paused
                 self._poll_target()
-                self._show()
+                if retry and not self.held and not self.draft.paused:
+                    self._render()
+                self._status()
             if self.final_deadline and self.ticket and time.monotonic() >= self.final_deadline:
                 self._cancel_request()
                 self.app._dictation_notice("MyWhisper", "השכתוב התעכב. נשמר הנוסח הזמין.")
@@ -176,19 +176,22 @@ class LiveSession(QObject):
         self.draft.poll()
         if self.draft.revision != self.last_revision:
             self.last_revision = self.draft.revision
-            if not self.draft.detached:
+            if not self.draft.detached and not self.draft.selecting:
                 self.boundary = self.samples
+                if self.boundary and not self.stopping:
+                    self.worker.split()
+                self.edit_floor = self.rewrite_start = len(self.parts)
 
     def suspend(self):
         self.background = True
         self.draft.detach()
-        self.panel.hide()
         self._cancel_request()
         self.permitted = False
 
     def stop(self, tail, background):
         self.stopping = True
         self.confirming = False
+        self._status()
         if background:
             self.suspend()
         self.samples += len(tail)
@@ -206,8 +209,9 @@ class LiveSession(QObject):
         self.timer.stop()
         self.worker.cancel()
         self._cancel_request()
-        self.panel.action.disconnect(self.action)
-        self.panel.reset()
+        self.app.ui.live_confirmation(None)
+        log.info("Live end reason=%s verified_updates=%d",
+                 self.draft.reason or ("finished" if self.final else "cancelled"), self.draft.updates)
         if hasattr(self.draft.field, "close"):
             self.draft.field.close()
         self.app._live = None
@@ -230,7 +234,7 @@ class LiveSession(QObject):
         self.held = "hold" in decisions
         if self.held:
             self._cancel_request()
-            self._show()
+            self._status()
         return not self.held
 
     def _decoded(self, segment):
@@ -247,6 +251,8 @@ class LiveSession(QObject):
 
     def _accept(self, segment):
         self.sync_mode()
+        if not self.background:
+            self._poll_target()
         i = segment.index
         while len(self.parts) <= i:
             self.parts.append("")
@@ -265,8 +271,6 @@ class LiveSession(QObject):
             self.app._sync_fullscreen()
             if not self.active:
                 return
-        if not self.background:
-            self._poll_target()
         if segment.reconciled and not self.live and not self.draft.frozen and not self.boundary:
             result = corrections.apply(segment.reconciled)
             if not self._screen(result, final=True):
@@ -274,10 +278,12 @@ class LiveSession(QObject):
             self.parts = [result]
             self.rendered = [result]
         if self.boundary and segment.end <= self.boundary and not self.draft.detached:
-            # A result wholly before a caret move may never appear at the new position.
-            if joined(self.rendered) != self.draft.written:
-                self.draft.detach()
+            # Keep earlier audio in logical history but never replay it at the new caret.
+            self.draft.frozen = joined(self.rendered)
+            self.edit_floor = self.rewrite_start = len(self.parts)
         self._render()
+        if not self.active or self.held:
+            return
         if segment.closed:
             self.closed = len(self.parts)
             # A bounded decoder cut in continuous speech is not a natural pause.
@@ -297,35 +303,34 @@ class LiveSession(QObject):
 
     def _render(self):
         if not self.background:
-            old = self.draft.written
-            self.draft.update(joined(self.rendered))
-            if not self.draft.detached and old != self.draft.written:
-                self.updates += 1
-            self._show()
+            text = joined(self.rendered)
+            if self.single_line:
+                text = " ".join(text.splitlines())
+            if self._screen(text, final=self.final):
+                self.draft.update(text)
+                self._status()
 
-    def _show(self):
+    def _status(self):
         if self.background:
             return
-        if self.held:
-            self.panel.show_text("בדיקת פרטיות במחשב", "ממתינים להמשך הדיבור")
-        elif self.confirming:
-            self.panel.show_text("מעבר לענן בהכתבה הנוכחית",
-                                 "לשלוח ל־ChatGPT גם את מה שכבר הכתבת במצב מקומי?",
-                                 ("confirm", "decline"))
-        elif self.copy_only:
-            self.panel.hide()
-        elif self.draft.detached or self.draft.insert_only:
-            actions = ("resume",) if (not self.stopping and self.draft.pending
-                                      and self.draft.can_resume()) else ()
-            value = self.draft.pending or ("ממתין להמשך הדיבור" if self.draft.written else "אפשר להתחיל לדבר")
-            title = "תמלול חי · ההמשך בחלונית" if self.draft.written else "תמלול חי"
-            if self.draft.uncertain:
-                title = "תמלול חי · יש לבדוק מה כבר נכתב"
-            self.panel.show_text(title, value, actions)
-        else:
-            self.panel.hide()
+        state = (self.confirming, self.held, self.copy_only, self.draft.detached,
+                 self.draft.paused, self.draft.insert_only, self.stopping)
+        if state == self.status:
+            return
+        self.status = state
+        self.app.ui.live_confirmation(self.action if self.confirming else None)
+        tray = getattr(self.app, "tray", None)
+        if tray and not self.stopping:
+            label = ("בודק פרטיות" if self.held else "מקליט ללוח" if self.copy_only else
+                     "ממשיך בהיסטוריה" if self.draft.detached else
+                     "ממתין לשדה" if self.draft.paused else
+                     "מקליט להוספה בסיום" if self.draft.insert_only else "מקליט בשדה הפעיל")
+            tray.set_state("recording", "MyWhisper — " + label)
 
     def _enqueue(self, start, stop):
+        start = max(self.edit_floor, start)
+        if start >= stop:
+            return
         if self.ticket:
             if (self.ticket.start == start and self.ticket.source == joined(self.parts[start:stop])
                     and not self.waiting):
@@ -338,13 +343,15 @@ class LiveSession(QObject):
                 or self.last_sent == (start, source)):
             return
         self.last_sent = (start, source)
-        request = self.ticket = Request(start, stop, source, self.draft.revision, self.identity)
+        request = self.ticket = Request(start, stop, source, self.draft.revision, self.identity,
+                                        self.profile, tuple(self.rendered[start:stop]))
 
         def work():
             try:
                 result = self.app.text_editor.edit(source, request.identity[2],
                                                    generation=request.identity[0],
-                                                   cancelled=request.cancelled)
+                                                   cancelled=request.cancelled,
+                                                   profile=request.profile, single_line=self.single_line)
             except Exception:
                 result = None
             if not request.cancelled.is_set():
@@ -363,8 +370,11 @@ class LiveSession(QObject):
             self.app._dictation_notice("MyWhisper", "השכתוב התעכב. נשמר הנוסח הזמין.")
             self._settle()
             return
-        self.ticket = None
         self.sync_mode()
+        if self.ticket is not request:
+            self._settle()
+            return
+        self.ticket = None
         self._poll_target()
         if (request.identity == self.identity and self.permitted and not self.cloud_warning
                 and (not result or result.status in ("connection", "timeout", "incomplete"))):
@@ -377,8 +387,11 @@ class LiveSession(QObject):
                 self.sync_mode()
                 self.app._dictation_notice("MyWhisper", "העריכה בענן נעצרה. התמלול ממשיך במחשב.")
             elif (result.status in ("edited", "unchanged") and self.draft.revision == request.revision
+                  and request.profile == self.profile and not self.draft.paused
+                  and request.prior == tuple(self.rendered[request.start:request.stop])
                   and request.source == joined(self.parts[request.start:request.stop])
-                  and not self.held and self._screen(result.text, final=True)):
+                  and not self.held and result.text.strip() and self._screen(result.text, final=True)
+                  and preserves_literals(request.source, result.text)):
                 values = self.rendered.copy()
                 values[request.start:request.stop] = [result.text] + [""]*(request.stop-request.start-1)
                 if not self._screen(joined(values), final=True):
@@ -393,6 +406,8 @@ class LiveSession(QObject):
         self._settle()
 
     def _settle(self):
+        if self.final and self.draft.deadline is not None:
+            return
         if self.final and self.ticket:
             if not self.background:
                 self.app.ui.set_overlay_state("polishing")
@@ -404,7 +419,9 @@ class LiveSession(QObject):
         if not self._screen(text, final=True):
             return
         if not self.background:
-            self.draft.finish(text)
+            self.draft.finish(" ".join(text.splitlines()) if self.single_line else text)
+            if self.draft.deadline is not None:
+                return
         self._close()
         try:
             self._save_result(text)
@@ -419,15 +436,20 @@ class LiveSession(QObject):
             self.app.ui.notify_transcription()
             if self.config.get("clipboard_history", True) and clips.add_text(text) is not None:
                 self.app._clips_changed.emit()
-            if self.copy_only and not self.background:
-                if self.initial_clip is not None and clipboard_generation() == self.initial_clip:
-                    if self.app.ui.copy_to_clipboard(text):
-                        self.app._dictation_notice("MyWhisper", "אין שדה פעיל. התמלול הועתק ללוח.")
-                        return
-                self.app._dictation_notice("MyWhisper", "הלוח נשאר ללא שינוי. אפשר להעתיק מההיסטוריה.")
-            elif self.draft.detached and not self.background:
-                self.panel.recovery(text, self.draft.pending, self.draft.uncertain)
-            elif not self.background:
-                log.info("Live field completed: verified_updates=%d", self.updates)
+            if self.background:
+                return
+            draft = self.draft
+            if self.copy_only:
+                copy = text
+            elif draft.detached and draft.written and not draft.uncertain:
+                copy = draft.pending
+            else:
+                copy = ""
+            if (copy and screen(copy, final=True) == "allow" and self.initial_clip is not None
+                    and clipboard_generation() == self.initial_clip and self.app.ui.copy_to_clipboard(copy)):
+                self.app._dictation_notice("MyWhisper", "התמלול הועתק ללוח." if self.copy_only
+                                           else "רק המשך ההכתבה הועתק ללוח.")
+            elif draft.detached or draft.paused:
+                self.app._dictation_notice("MyWhisper", "התמלול זמין בהיסטוריה. הלוח לא השתנה.")
         elif not self.background:
             self.app._dictation_notice("MyWhisper", "לא זוהה דיבור")

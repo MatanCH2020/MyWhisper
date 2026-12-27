@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from PySide6.QtWidgets import QApplication
 from live_audio import LiveDecoder, AudioWorker, Segment, without_overlap
 from live_field import Draft, Snapshot, index, utf16
-from live_panel import LivePanel
 from live_privacy import screen, account_binding, live_consent
 from live_session import LiveSession
 from typing import NamedTuple
@@ -86,6 +85,16 @@ class FieldTest(unittest.TestCase):
         d.cancel()
         self.assertEqual(field.value.text, "ניפגש מחר במשרד")
 
+    def test_cancel_after_inserting_inside_previous_draft(self):
+        field = Field("קודם")
+        draft = Draft(field, Guard())
+        draft.update("אחת שלוש")
+        field.move(field.value.text, len("קודם אחת"))
+        draft.update("אחת שלוש שתיים")
+        self.assertEqual(field.value.text, "קודם אחת שתיים שלוש")
+        draft.cancel()
+        self.assertEqual(field.value.text, "קודם")
+
     def test_manual_change_protected(self):
         field = Field("היי")
         d = Draft(field, Guard())
@@ -107,8 +116,7 @@ class FieldTest(unittest.TestCase):
         guard.ok = True
         d.poll()
         self.assertTrue(d.detached)
-        self.assertTrue(d.resume("שלום עולם"))
-        self.assertEqual(field.value.text, "שלום עולם")
+        self.assertEqual(field.value.text, "שלום")
 
     def test_rewritten_prefix_after_caret_move_requires_review(self):
         field = Field("קיים")
@@ -161,9 +169,19 @@ class FieldTest(unittest.TestCase):
         d.update("הכתבה")
         d.cancel()
         self.assertEqual(field.writes, 0)
-        self.assertFalse(d.can_resume())
 
-    def test_lost_ack_never_retries(self):
+    def test_confirmed_conversation_change_cannot_recover_after_return(self):
+        from live_field import TargetChanged
+        field = Field()
+        draft = Draft(field, Guard())
+        draft.update("בדיקה")
+        with patch.object(field, "snapshot", side_effect=TargetChanged):
+            draft.poll()
+        draft.update("בדיקה חדשה")
+        self.assertTrue(draft.detached)
+        self.assertEqual(field.writes, 1)
+
+    def test_lost_ack_reconciles_only_exact_readback(self):
         field = Field()
         def fail(*args):
             field.move("שלום", 4)
@@ -172,12 +190,31 @@ class FieldTest(unittest.TestCase):
         d = Draft(field, Guard())
         d.update("שלום")
         d.update("שלום עולם")
-        self.assertTrue(d.uncertain)
-        self.assertFalse(d.can_resume())
-        field.replace.assert_called_once()
+        self.assertEqual(d.written, "שלום")
+        self.assertIsNotNone(d.inflight)
+        self.assertEqual(field.replace.call_count, 2)
 
 
 class DictationIntegration(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows cloud control")
+    def test_classic_mid_recording_opt_in_is_bound_to_account(self):
+        from PySide6.QtCore import QObject
+        import main
+        app = main.Mywishper.__new__(main.Mywishper)
+        QObject.__init__(app)
+        app._state = main.State.RECORDING
+        app.ui, app.chatgpt = Mock(), Mock(generation=2)
+        app.config = dict(chatgpt_enabled=True, chatgpt_model="test")
+        app._classic_consent()
+        self.assertIsNone(app._classic_allowed)
+        confirm = app.ui.live_confirmation.call_args.args[0]
+        app.chatgpt.generation += 1
+        confirm("confirm")
+        self.assertIsNone(app._classic_allowed)
+        app._classic_consent()
+        app.ui.live_confirmation.call_args.args[0]("confirm")
+        self.assertEqual(app._classic_allowed, ("test", 3))
+
     def test_existing_install_keeps_account_choice_and_opt_out_across_restart(self):
         import config
         with tempfile.TemporaryDirectory() as folder, patch.object(config, "CONFIG_PATH", Path(folder)/"config.json"):
@@ -211,7 +248,6 @@ class DictationIntegration(unittest.TestCase):
         app.recorder.stop.side_effect = stop
         app.recorder.take_live.return_value = ([], 16000)
         app.config = dict(DEFAULTS, clipboard_history=False)
-        app._live_panel = LivePanel(Mock())
         field = Field("התחלה")
         self.enterContext(patch("main.foreground_is_fullscreen", return_value=False))
         self.enterContext(patch("main.sounds"))
@@ -248,10 +284,19 @@ class DictationIntegration(unittest.TestCase):
         self.assertFalse(app.recorder.recording)
         self.assertEqual(app._state, main.State.IDLE)
         self.assertIsNone(app._live)
-        app._live_panel.close()
 
 
 class LiveAudioTests(unittest.TestCase):
+    def test_caret_split_is_an_audio_boundary_not_a_pause_or_stop(self):
+        model = Mock(device="cuda")
+        model.transcribe.side_effect = ["קודם", "חדש"]
+        decoder = LiveDecoder(model, 16000)
+        first, = decoder.split([np.ones(4000, dtype=np.float32)])
+        second, = decoder.feed([np.ones(5000, dtype=np.float32)], final=True)
+        self.assertEqual(first, Segment(0, "קודם", True, 4000, forced=True))
+        self.assertEqual(second, Segment(1, "חדש", True, 9000, True))
+        self.assertEqual([len(c.args[0]) for c in model.transcribe.call_args_list], [4000, 5000])
+
     def test_quiet_speech_between_pauses_and_low_background_noise(self):
         model = Mock()
         model.transcribe.return_value = "בדיקה"
@@ -315,7 +360,6 @@ class LiveAudioTests(unittest.TestCase):
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
-        self.panel = LivePanel(Mock(return_value=True))
         self.guard, self.field = Guard(), Field("קיים")
         self.app = SimpleNamespace(config={"live_dictation": True, "bidi_isolate": False},
             recorder=Mock(), transcriber=Mock(), text_editor=Mock(), ui=Mock(), _clips_changed=Mock(),
@@ -337,17 +381,16 @@ class SessionTests(unittest.TestCase):
     def tearDown(self):
         if self.session and self.session.active:
             self.session.cancel()
-        self.panel.close()
-        self.panel.deleteLater()
         APP.processEvents()
 
     def enable(self, live=True):
+        self.enterContext(patch("live_session.IS_MAC", False))
         self.app.chatgpt.enabled = True
         self.app.config.update(chatgpt_enabled=True, chatgpt_model="synthetic", chatgpt_live_rewrite=live,
                                live_rewrite_account=account_binding("test-only"))
 
     def start(self):
-        self.session = self.app._live = LiveSession(self.app, self.panel, self.guard, target=self.field)
+        self.session = self.app._live = LiveSession(self.app, self.guard, target=self.field)
         return self.session
 
     def test_no_cloud_or_intermediate_history(self):
@@ -368,11 +411,9 @@ class SessionTests(unittest.TestCase):
         self.field = None
         s = self.start()
         s._decoded(Segment(0, "דניאל", False, 100))
-        self.assertFalse(self.panel.isVisible())
         self.app.ui.copy_to_clipboard.assert_not_called()
         s._decoded(Segment(0, "דני", True, 150, True))
         self.app.ui.copy_to_clipboard.assert_called_once_with("דני")
-        self.assertFalse(self.panel.isVisible())
 
     def test_missing_target_preserves_intervening_user_copy(self):
         self.enterContext(patch("live_session.clipboard_generation", side_effect=[35, 36]))
@@ -390,14 +431,13 @@ class SessionTests(unittest.TestCase):
         self.app.ui.copy_to_clipboard.assert_not_called()
         self.history.assert_not_called()
 
-    def test_recovery_copy_commands(self):
+    def test_only_verified_remainder_is_copied(self):
+        self.enterContext(patch("live_session.clipboard_generation", return_value=22))
         s = self.start()
         s._decoded(Segment(0, "דני", True, 150))
         self.guard.ok = False
         s._decoded(Segment(1, "מחר", True, 300, True))
-        self.assertEqual(self.panel.values, {"rest":"מחר", "all":"דני מחר"})
-        self.panel.buttons["rest"].click()
-        self.panel.copy.assert_called_once_with("מחר")
+        self.app.ui.copy_to_clipboard.assert_called_once_with("מחר")
         self.assertEqual(self.field.value.text, "קיים דני")
 
     def test_rewrite_does_not_clobber_next_sentence(self):
@@ -612,5 +652,139 @@ class SessionTests(unittest.TestCase):
         s.stop([], True)
         s._decoded(Segment(0, "ברקע", True, 100, True))
         self.history.assert_called_once_with("ברקע")
-        self.assertFalse(self.panel.isVisible())
         self.assertEqual(self.field.writes, 0)
+
+
+    def test_transient_read_recovers_both_composers_including_final(self):
+        for seed in ("", "קיים"):
+            self.field = Field(seed)
+            session = self.start()
+            session._decoded(Segment(0, "מחר", False, 10))
+            with patch.object(self.field, "snapshot", side_effect=TimeoutError):
+                session._decoded(Segment(0, "ביום רביעי", True, 20, True))
+            self.assertTrue(session.active)
+            self.assertTrue(session.draft.paused)
+            session.tick()
+            self.assertEqual(self.field.value.text, (seed+" ביום רביעי").strip())
+            self.assertEqual(session.draft.updates, 2)
+            self.assertFalse(session.active)
+            self.assertFalse(session.draft.detached)
+            self.app.ui.copy_to_clipboard.assert_not_called()
+
+    def test_timeout_does_not_duplicate_or_guess(self):
+        session = self.start()
+        session._decoded(Segment(0, "שלום", False, 10))
+        self.field.replace = Mock(side_effect=TimeoutError)
+        session._decoded(Segment(0, "שלום עולם", False, 15))
+        session._decoded(Segment(0, "שלום עולם שוב", True, 20, True))
+        session.draft.deadline = 1
+        session.tick()
+        self.assertTrue(session.draft.uncertain)
+        self.assertFalse(session.draft.pending)
+        self.field.replace.assert_called_once()
+        self.history.assert_called_once_with("שלום עולם שוב")
+        self.app.ui.copy_to_clipboard.assert_not_called()
+
+    def test_partial_ack_after_stop(self):
+        session = self.start()
+        self.field.replace = Mock(side_effect=TimeoutError)
+        session._decoded(Segment(0, "שלום", False, 10))
+        session._decoded(Segment(0, "שלום עולם", True, 20, True))
+        self.field.replace.assert_called_once()
+        self.field.move("קיים שלום", len("קיים שלום"))
+        del self.field.replace
+        session.tick()
+        self.assertEqual(self.field.value.text, "קיים שלום עולם")
+        self.assertEqual(session.draft.updates, 2)
+        self.history.assert_called_once_with("שלום עולם")
+
+    def test_selection_pauses_and_previous_audio_never_replayed(self):
+        session = self.start()
+        session._decoded(Segment(0, "התחלה", False, 10))
+        session.samples = 20
+        old = self.field.value.text
+        self.field.value = Snapshot(old, 0, 3)
+        session._decoded(Segment(0, "התחלה כאן", False, 15))
+        self.assertEqual(self.field.value, Snapshot(old, 0, 3))
+        self.field.move(old, 0)
+        session.tick()
+        session._decoded(Segment(0, "התחלה כאן", True, 20, forced=True))
+        session._decoded(Segment(1, "חדש", True, 40, True))
+        self.assertEqual(self.field.value.text, "חדש קיים התחלה")
+        self.history.assert_called_once_with("התחלה כאן חדש")
+
+    def test_changed_prefix_after_switch_is_never_a_remainder(self):
+        session = self.start()
+        session._decoded(Segment(0, "ביום שלישי", False, 10))
+        self.guard.ok = False
+        session._decoded(Segment(0, "ברביעי בבוקר", True, 20, True))
+        self.assertEqual(self.field.value.text, "קיים ביום שלישי")
+        self.assertTrue(session.draft.uncertain)
+        self.assertEqual(session.draft.pending, "")
+        self.app.ui.copy_to_clipboard.assert_not_called()
+        self.history.assert_called_once_with("ברביעי בבוקר")
+
+    def test_no_partial_clipboard_after_user_copy(self):
+        self.enterContext(patch("live_session.clipboard_generation", side_effect=[12, 13]))
+        session = self.start()
+        session._decoded(Segment(0, "אחת", True, 10))
+        self.guard.ok = False
+        session._decoded(Segment(1, "שתיים", True, 20, True))
+        self.app.ui.copy_to_clipboard.assert_not_called()
+
+    def test_profile_locked_and_no_context_or_silent_consent(self):
+        self.field.profile = "mail"
+        session = self.start()
+        self.field.profile = "chat"
+        session._decoded(Segment(0, "כתוב הודעה קצרה", True, 10))
+        self.enable()
+        session.sync_mode()
+        self.assertIsNone(session.ticket)
+        self.assertTrue(session.confirming)
+        self.app.ui.live_confirmation.call_args.args[0]("confirm")
+        self.assertEqual(session.ticket.profile, "mail")
+        self.assertEqual(session.ticket.source, "כתוב הודעה קצרה")
+        self.app.config["chatgpt_live_rewrite"] = False
+        session._edited(session.ticket, EditResult("מאוחר", "edited"))
+        self.assertEqual(self.field.value.text, "קיים כתוב הודעה קצרה")
+
+    def test_lost_literals_or_negation_keep_the_local_draft(self):
+        self.enable()
+        source = "אל תשנה את config.py ואת API בגרסה 1.2"
+        for bad in (source[3:], source.replace("1.2", "1.3"), source.replace("config.py", "app.py")):
+            self.field = Field()
+            session = self.start()
+            session._decoded(Segment(0, source, True, 10, True))
+            session._edited(session.ticket, EditResult(bad, "edited"))
+            self.assertEqual(self.field.value.text, source)
+
+    def test_mac_keeps_cloud_off_even_with_synthetic_account(self):
+        self.enable()
+        with patch("live_session.IS_MAC", True):
+            session = self.start()
+            session._decoded(Segment(0, "מקומי", True, 10, True))
+            self.assertIsNone(session.ticket)
+            self.assertFalse(session.permitted)
+
+    def test_no_windows_through_all_states_and_consent_in_main(self):
+        from ui import AppUI
+        from config import DEFAULTS
+        ui = AppUI(dict(DEFAULTS), Mock(), Mock(), Mock(return_value=[]), Mock(), Mock(), Mock())
+        self.addCleanup(ui._overlay.deleteLater)
+        ui.copy_to_clipboard = Mock(return_value=True)
+        self.app.ui = ui
+        before = {w for w in APP.topLevelWidgets() if w.isVisible()}
+        session = self.start()
+        for state in ("recording", "transcribing", "polishing", "idle"):
+            ui.set_overlay_state(state)
+            APP.processEvents()
+            self.assertFalse(ui._overlay.isVisible())
+        session._decoded(Segment(0, "מקומי", True, 10))
+        self.enable()
+        session.sync_mode()
+        self.assertIsNotNone(ui._live_action)
+        self.guard.ok = False
+        session._decoded(Segment(1, "מקומי", True, 20, True))
+        APP.processEvents()
+        self.assertIsNone(ui._live_action)
+        self.assertFalse({w for w in APP.topLevelWidgets() if w.isVisible()} - before)

@@ -18,6 +18,8 @@ def pipe_name():
 
 
 class BrowserField:
+    single_line = True
+
     def __init__(self, name=None):
         self.socket = QLocalSocket()
         self.socket.connectToServer(name or pipe_name())
@@ -45,18 +47,16 @@ class BrowserField:
             raise SecureInput
         if not isinstance(reply, dict) or not isinstance(reply.get("text"), str):
             raise ValueError("unsupported or changed browser field")
+        if op == "open":
+            from live_privacy import STYLES
+            style = reply.get("profile")
+            self.profile = style if isinstance(style, str) and style in STYLES else "neutral"
         self.insert_only = reply.get("insertOnly") is True
         text = reply["text"]
         return Snapshot(text, index(text, reply["start"]), index(text, reply["end"]))
 
     def snapshot(self):
         return self._ask("read")
-
-    def return_snapshot(self):
-        return self._ask("check")
-
-    def rearm(self):
-        return self._ask("resume")
 
     def replace(self, expected, start, end, value):
         self._ask("replace", start=utf16(expected.text[:start]), end=utf16(expected.text[:end]),

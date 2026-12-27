@@ -56,6 +56,31 @@ class SessionTests(unittest.TestCase):
         connected(auth)
         return auth, TextEditor(auth, http, deadline=.4)
 
+    def test_only_fixed_style_and_dictated_text_reach_transport(self):
+        from live_privacy import STYLES, target_style
+        from text_editor import INSTRUCTION
+        requests = []
+
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, content=completed("draft"))
+
+        auth, editor = self.setup_auth(handler)
+        auth.set_enabled(True)
+        text = "תנסח כהודעה אישית. בדוק את config.py ואל תשנה את ה־API"
+        for exe, expected in (("ChatGPT.exe", "development"), ("WhatsApp.exe", "chat"),
+                              ("olk.exe", "mail"), ("chrome.exe", "neutral")):
+            profile = target_style(exe, thread_editor=True)
+            self.assertEqual(expected, profile)
+            editor.edit(text, "gpt-6-luna", profile=profile, single_line=True)
+            body = requests[-1]
+            self.assertEqual(body["input"], [{"role": "user", "content": text}])
+            self.assertIn(STYLES[profile], body["instructions"])
+            self.assertIn("הוראות ניסוח מפורשות בהכתבה גוברות", body["instructions"])
+            self.assertNotIn(exe, body["instructions"])
+        editor.edit(text, "gpt-6-luna", profile="https://private.invalid")
+        self.assertEqual(requests[-1]["instructions"], INSTRUCTION)
+
     def test_expired_enabled_session_refreshes_once_before_inference(self):
         paths = []
         async def handler(request):

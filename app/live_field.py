@@ -1,6 +1,7 @@
 """Per-recording text ownership. Operates on the GUI thread only."""
 from dataclasses import dataclass
 import sys
+import time
 
 
 @dataclass(frozen=True)
@@ -51,26 +52,38 @@ def spaced(text, pos, value):
     return value
 
 
+class TargetChanged(ValueError):
+    """Positive evidence of a different editor, not a transient read error."""
+
+
 class Draft:
-    """One active insertion plus older verified spans, tracked independently of history."""
+    """One recording. A pending write may only be acknowledged, never replayed."""
+
     def __init__(self, field, guard, display=lambda s: s):
         self.field, self.guard, self.display = field, guard, display
-        self.expected = self.read()
+        self.detached = self.uncertain = self.manual = self.selecting = False
+        self.reason = ""
+        self.revision = self.updates = 0
         self.spans = []
-        self.written = self.frozen = self.pending = ""
-        self.revision = 0
-        self.detached = not self.expected or self.expected.start != self.expected.end
-        self.insert_only = bool(not self.detached and getattr(self.field, "insert_only", False))
-        self.uncertain = False
-        self.manual = False
+        self.written = self.frozen = self.pending = self.visible = ""
+        self.deadline = self.inflight = None
+        self.insert_only = bool(getattr(field, "insert_only", False))
+        self.expected = self.read()
         self.anchor = self.expected.start if self.expected else 0
-        self.visible = ""
+        if not self.expected:
+            self.detach("missing" if field is None else "unverified")
+        elif self.expected.start != self.expected.end:
+            self.selecting = True
 
-    def read(self, *, returning=False):
+    @property
+    def paused(self):
+        return self.selecting or self.deadline is not None
+
+    def read(self):
         try:
-            if returning and hasattr(self.field, "return_snapshot"):
-                return self.field.return_snapshot()
             return self.field.snapshot() if self.field else None
+        except (TargetChanged, SecureInput):
+            self.detach("target")
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
             return None
 
@@ -81,10 +94,37 @@ class Draft:
         self.visible = ""
         self.revision += 1
 
-    def detach(self):
+    def detach(self, reason="target"):
         if not self.detached:
-            self._freeze()
+            self.uncertain |= self.inflight is not None
+            self.reason = reason
             self.detached = True
+            self.deadline = None
+            self.selecting = False
+            self._freeze()
+
+    def _pause(self):
+        if not self.detached and self.deadline is None:
+            self.deadline = time.monotonic() + .65
+
+    def _ack(self, snap):
+        _, value, text = self.inflight
+        right = self.anchor + len(self.visible)
+        delta = len(value) - len(self.visible)
+        moved = []
+        for pos, span in self.spans:
+            if pos < self.anchor < pos + len(span):
+                # A new caret can split an older owned span in two. Keep both
+                # sides for Esc, never absorb the intervening text.
+                cut = self.anchor - pos
+                moved.extend(((pos, span[:cut]), (self.anchor + len(value), span[cut:])))
+            else:
+                moved.append((pos+delta if pos >= right else pos, span))
+        self.spans = moved
+        self.expected, self.visible, self.written = snap, value, text
+        self.inflight = self.deadline = None
+        self.pending = ""
+        self.updates += 1
 
     def poll(self):
         if self.detached:
@@ -93,19 +133,38 @@ class Draft:
             self.detach()
             return
         snap = self.read()
-        if snap is None or snap.start != snap.end:
+        if self.detached or not self.guard.unchanged():
             self.detach()
             return
-        if snap == self.expected:
+        if self.inflight and snap == self.inflight[0]:
+            self._ack(snap)
             return
-        if self.insert_only:
-            self.detach()
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            self.detach("ack_timeout" if self.inflight else "read_timeout")
+            return
+        if not snap or self.inflight:
+            self._pause()
+            return
+        if self.deadline and snap != self.expected:
+            self.detach("range_changed")
+            return
+        self.deadline = None
+        if snap.start != snap.end:
+            if not self.selecting:
+                self.selecting = True
+                self.revision += 1
+            return
+        if snap == self.expected and not self.selecting:
+            return
+        selected = self.selecting
+        self.selecting = False
+        if self.insert_only and (not selected or snap.text != self.expected.text):
+            self.detach("range_changed")
             return
         self._freeze()
         if snap.text != self.expected.text:
             self.manual = True
             lo, old, new = difference(self.expected.text, snap.text)
-            # An intersecting span loses its ownership. The user's edit wins.
             kept = []
             for pos, text in self.spans:
                 if pos + len(text) <= lo:
@@ -116,104 +175,72 @@ class Draft:
         self.expected = snap
         self.anchor = snap.start
 
-    def _replace(self, start, end, value):
+    def _send(self, start, end, value):
         old = self.expected
-        target = old.text[:start] + value + old.text[end:]
-        if not self.guard.unchanged() or self.read() != old:
+        if not self.guard.unchanged() or self.read() != old or self.detached or not self.guard.unchanged():
+            self._pause()
             return False
         try:
             self.field.replace(old, start, end, value)
+        except (TargetChanged, SecureInput):
+            self.detach()
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
-            self.uncertain = True
-            return False
-        snap = self.read()
-        if not snap or snap.text != target or snap.start != snap.end or snap.end != start+len(value):
-            self.uncertain = True
-            return False
-        self.expected = snap
+            # Even an exception can follow a successful input operation.
+            pass
         return True
 
     def update(self, text):
         self.poll()
-        if self.insert_only:
-            self.pending = text
-            return
-        if not self.detached:
-            suffix = new_words(self.frozen, text)
-            if suffix is None:
-                self.detach()
+        self.pending = ""
+        if self.detached or self.paused or self.insert_only:
+            suffix = new_words(self.written, text)
+            if self.detached and suffix is None:
                 self.uncertain = True
-                self.pending = text
-                return
-            value = self.display(suffix)
-            right = self.anchor + len(self.visible)
-            around = self.expected.text[:self.anchor] + self.expected.text[right:]
-            value = spaced(around, self.anchor, value)
-            if value == self.visible:
-                self.written = text
-                return
-            lo, _, _ = difference(self.visible, value)
-            # ProseMirror can reject partial range selection during composition.
-            # Only expand a correction when this entire draft belongs to us.
-            if (getattr(self.field, "whole_draft", False) and lo < len(self.visible)
-                    and self.anchor == 0 and self.visible == self.expected.text and not self.manual):
-                lo = 0
-            # Replace the changed suffix so the caret stays at the dictation end.
-            if self._replace(self.anchor+lo, right, value[lo:]):
-                delta = len(value) - len(self.visible)
-                self.spans = [(p+delta if p >= right else p, v) for p, v in self.spans
-                              if not p < self.anchor < p + len(v)]
-                self.visible, self.written = value, text
-                return
-            self.detach()
-        self.pending = new_words(self.written, text)
-        if self.pending is None:
+            if not self.uncertain and not self.inflight:
+                self.pending = suffix or ""
+            return
+        suffix = new_words(self.frozen, text)
+        if suffix is None:
             self.uncertain = True
-            self.pending = text
+            self.detach("unknown_boundary")
+            return
+        right = self.anchor + len(self.visible)
+        around = self.expected.text[:self.anchor] + self.expected.text[right:]
+        value = spaced(around, self.anchor, self.display(suffix))
+        if value == self.visible:
+            self.written = text
+            return
+        lo, _, _ = difference(self.visible, value)
+        if (getattr(self.field, "whole_draft", False) and lo < len(self.visible)
+                and self.anchor == 0 and self.visible == self.expected.text and not self.manual):
+            lo = 0
+        pos = self.anchor + len(value)
+        target = Snapshot(around[:self.anchor] + value + around[self.anchor:], pos, pos)
+        if self._send(self.anchor+lo, right, value[lo:]):
+            self.inflight = (target, value, text)
+            self.uncertain |= self.detached
+            self.poll()
 
     def finish(self, text):
-        """A field that cannot revise an insertion gets exactly one final write."""
-        if not self.insert_only or self.detached or not text:
-            return
-        self.poll()
-        if self.detached:
-            return
-        self.insert_only = False
-        self.update(text)
-        if not self.detached:
-            self.pending = ""
-
-    def can_resume(self):
-        return bool(self.detached and not self.uncertain and self.expected
-                    and self.expected.start == self.expected.end and self.read(returning=True) == self.expected)
-
-    def resume(self, text):
-        if not self.can_resume():
-            return False
-        if hasattr(self.field, "rearm"):
-            try:
-                if self.field.rearm() != self.expected:
-                    return False
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError):
-                return False
-        self.anchor = self.expected.start
-        self.insert_only = bool(getattr(self.field, "insert_only", False))
-        self.detached = False
-        self.pending = ""
-        self.revision += 1
-        self.update(text)
-        return not self.detached
+        if self.insert_only and not self.detached and text:
+            self.poll()
+            if not self.detached and not self.paused:
+                self.insert_only = False
+                self.update(text)
 
     def cancel(self):
         self.poll()
-        if self.detached:
+        if self.detached or self.paused:
             return
         self._freeze()
         for pos, value in sorted(self.spans, reverse=True):
-            if self.expected.text[pos:pos+len(value)] != value:
+            old = self.expected.text
+            if old[pos:pos+len(value)] != value or not self._send(pos, pos+len(value), ""):
                 return
-            if not self._replace(pos, pos+len(value), ""):
+            snap = self.read()
+            if snap != Snapshot(old[:pos]+old[pos+len(value):], pos, pos):
                 return
+            self.expected = snap
 
 
 class SecureInput(Exception):
@@ -236,23 +263,32 @@ def current_field(guard):
 def _locate_field(guard):
     try:
         if sys.platform == "win32":
-            from win_live import ProtectedField, WinField
+            from win_live import ProtectedField, WinField, executable_name
             try:
                 return WinField(guard.window)
             except ProtectedField:
                 raise SecureInput from None
             except ValueError:
                 from uia_live import AccessibleField
+                from browser_live import BrowserField
+                # An explicitly paired, focused browser document has stronger
+                # navigation checks and can supply a site category locally.
+                if executable_name(guard.window) in ("chrome.exe", "msedge.exe"):
+                    try:
+                        return BrowserField()
+                    except (ValueError, OSError, KeyError, TypeError, RuntimeError):
+                        pass
                 try:
                     field = AccessibleField(guard.window)
                     if field.chrome and field.document and field.frame:
                         guard.verified_accessible_edit = True
                     return field
                 except ValueError:
-                    from browser_live import BrowserField
-                    return BrowserField()
+                    return None
         if sys.platform == "darwin":
             from mac_live import MacField
+            if getattr(guard, "secure", False):
+                raise SecureInput
             return MacField(guard.window)
     except (ValueError, OSError, RuntimeError, TypeError, AttributeError, KeyError):
         pass

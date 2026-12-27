@@ -616,6 +616,16 @@ class MainWindow(HistoryPageMixin, DictionaryPageMixin, SettingsPageMixin, Frame
         self.mode_selector.selected.connect(ui.select_mode)
         self.mode_selector.setup_requested.connect(self._open_cloud_setup)
         self.body.addWidget(self.mode_selector)
+        self.live_prompt = QWidget()
+        prompt = QHBoxLayout(self.live_prompt)
+        prompt.addWidget(QLabel("לשלוח ל־ChatGPT גם את כל מה שכבר הוכתב בהקלטה זו?"))
+        for key, label in (("decline", "הישאר מקומי"), ("confirm", "אישור שליחה")):
+            button = QPushButton(label)
+            button.setAutoDefault(False)
+            button.clicked.connect(lambda checked=False, k=key: ui.answer_live(k))
+            prompt.addWidget(button)
+        self.live_prompt.setVisible(ui._live_action is not None)
+        self.body.addWidget(self.live_prompt)
 
         mid = QWidget()
         midl = QHBoxLayout(mid)
@@ -912,7 +922,8 @@ class AppUI(QObject):
 
         self.p = theme.palette(config.get("theme", "dark"))
         self._apply_global_style()
-        self._overlay = Overlay(level_provider)
+        self._live_action = None
+        self._overlay = Overlay(level_provider, status_only=True)
         self._win = None
 
         self._overlay_sig.connect(self._set_overlay_on_main)
@@ -933,6 +944,16 @@ class AppUI(QObject):
     def show_update_stage(self, text, percent=-1, failed=False):
         if self._win is not None:
             self._win._show_update_stage(text, percent, failed)
+
+    def live_confirmation(self, callback):
+        self._live_action = callback
+        if self._win is not None:
+            self._win.live_prompt.setVisible(callback is not None)
+
+    def answer_live(self, key):
+        if self._live_action:
+            self._live_action(key)
+            self.refresh_modes()
 
     def select_mode(self, cloud):
         if self._overlay.state in ("transcribing", "polishing"):

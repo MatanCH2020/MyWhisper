@@ -2,7 +2,7 @@
 import os
 import time
 from functools import lru_cache, wraps
-from live_field import Snapshot, SecureInput
+from live_field import Snapshot, SecureInput, TargetChanged
 
 import ctypes as c
 from ctypes import wintypes as w
@@ -93,6 +93,8 @@ def _checked(method):
 
 class AccessibleField:
     """Bind the active edit and its document once. Mouse movement is irrelevant."""
+    single_line = True
+
     @_checked
     def __init__(self, window):
         self.window = window
@@ -139,19 +141,36 @@ class AccessibleField:
         self.text = e.GetCurrentPattern(ui.UIA_TextPatternId).QueryInterface(ui.IUIAutomationTextPattern)
         if not self.value or not self.text or self.value.CurrentIsReadOnly:
             raise ValueError("missing writable text range")
+        from win_live import editor_style
+        self.profile = editor_style(window, bool(self.frame and self.whole_draft))
         self.snapshot()
 
     def _check(self):
         if user.GetForegroundWindow() != self.window:
-            raise ValueError("window changed")
+            raise TargetChanged("window changed")
         e = self.api.GetFocusedElement()
         if (_rid(e) != self.identity or not e.CurrentHasKeyboardFocus or e.CurrentIsPassword
-                or e.CurrentIsOffscreen or not e.CurrentIsEnabled or self.value.CurrentIsReadOnly):
-            raise ValueError("field changed")
+                or not e.CurrentIsEnabled or self.value.CurrentIsReadOnly):
+            raise TargetChanged("field changed")
+        if e.CurrentIsOffscreen:
+            raise ValueError("editor temporarily unavailable")
+        if self.frame:
+            # A cached ancestor may still exist after the composer was reparented.
+            parent = e
+            for _ in range(32):
+                parent = self.api.ControlViewWalker.GetParentElement(parent)
+                if not parent or parent.CurrentNativeWindowHandle == self.window:
+                    raise TargetChanged("missing thread")
+                if "thread-scroll-container" in parent.CurrentClassName.split():
+                    if _rid(parent) != self.frameid:
+                        raise TargetChanged("different thread")
+                    break
+            else:
+                raise TargetChanged("unverified thread")
         if self.document and (_rid(self.document) != self.docid or self.document.CurrentName != self.docname):
-            raise ValueError("conversation changed")
-        if self.frame and (_rid(self.frame) != self.frameid or self.frame.CurrentIsOffscreen):
-            raise ValueError("thread changed")
+            raise TargetChanged("conversation changed")
+        if self.frame and self.frame.CurrentIsOffscreen:
+            raise ValueError("thread temporarily unavailable")
 
     @_checked
     def snapshot(self):
@@ -211,7 +230,7 @@ class AccessibleField:
         if self.snapshot() != Snapshot(expected.text, start, end):
             raise ValueError("caret changed before input")
         if user.GetForegroundWindow() != self.window:
-            raise ValueError("focus lost")
+            raise TargetChanged("focus lost")
         type_range(value, deleting=end > start)
         pos = start + len(value)
         target = expected.text[:start] + value + expected.text[end:]

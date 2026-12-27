@@ -85,7 +85,7 @@ class TextEditor:
             for future in self._pending:
                 future.cancel()
 
-    def edit(self, text, model, *, generation=None, cancelled=None):
+    def edit(self, text, model, *, generation=None, cancelled=None, profile=None, single_line=False):
         if cancelled is not None and cancelled.is_set():
             return EditResult(text, "disabled")
         started = time.monotonic()
@@ -113,7 +113,7 @@ class TextEditor:
         with self._lock:
             if cancelled is not None and cancelled.is_set():
                 return EditResult(text, "disabled")
-            future = self.http.submit(self._edit(text, model, token, generation, cancelled))
+            future = self.http.submit(self._edit(text, model, token, generation, cancelled, profile, single_line))
             self._pending.add(future)
         try:
             result, status = future.result(max(0.001, self.deadline - (time.monotonic() - started)))
@@ -147,7 +147,7 @@ class TextEditor:
             return "unsupported"
         return "connection" if status else "incomplete"
 
-    async def _edit(self, text, model, token, generation, cancelled=None):
+    async def _edit(self, text, model, token, generation, cancelled=None, profile=None, single_line=False):
         # asyncio.timeout bounds connect, upload and the entire stream, including
         # a server that drips a delta just before every socket read timeout.
         async with asyncio.timeout(self.deadline):
@@ -157,6 +157,9 @@ class TextEditor:
             if cancelled is not None and cancelled.is_set():
                 return text, "disabled"
             payload = self._payload(text, model)
+            if profile is not None:
+                from live_privacy import style_instruction
+                payload["instructions"] += style_instruction(profile, single_line)
             async with self.http.client.stream("POST", RESOURCE + "/responses",
                     headers={"Authorization": "Bearer " + token}, json=payload,
                     timeout=self.deadline) as response:

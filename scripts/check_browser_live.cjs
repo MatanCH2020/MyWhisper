@@ -130,12 +130,12 @@ field.close()
       history.pushState({},'', '/another-conversation');
       const replaced = await call('read');
       history.back();
-      return [afterSend.error,blocked.error,afterReturn.error,check.text===original.text,
-        resumed.text===original.text,second.value==='',secure.protected,changed.text==='דניאל',
+      return [afterSend.error,blocked.error,afterReturn.error,check.error,
+        resumed.error,second.value==='',secure.protected,changed.text==='דניאל',
         expected.insertOnly,insert.text==='דני שלום מחר',formatting==='דני',replaced.error];
     });
     assert.deepEqual(results, Array(12).fill(true));
-    console.log('PASS changed field, explicit resume, password exclusion, rich text, navigation.');
+    console.log('PASS changed field, blocked return, password exclusion, rich text, navigation.');
     console.log('PASS n8n chat: insert, extend, rewrite time, cancel, preserve prefix, new draft. No send.');
   } finally {
     if (host) host.stdin.end();

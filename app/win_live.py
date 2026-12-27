@@ -3,7 +3,7 @@ import ctypes as c
 from ctypes import wintypes as w
 
 from delivery import foreground_window
-from live_field import Snapshot, index, utf16
+from live_field import TargetChanged, Snapshot, index, utf16
 
 user = c.WinDLL("user32", use_last_error=True)
 
@@ -37,11 +37,40 @@ class ProtectedField(ValueError):
     pass
 
 
+def executable_name(window):
+    """Local classification only. Never persist or forward executable paths."""
+    pid = w.DWORD()
+    user.GetWindowThreadProcessId(window, c.byref(pid))
+    kernel = c.WinDLL("kernel32")
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD)]
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    handle = kernel.OpenProcess(0x1000, False, pid.value)
+    if handle:
+        try:
+            size = w.DWORD(1024)
+            name = c.create_unicode_buffer(size.value)
+            if kernel.QueryFullProcessImageNameW(handle, 0, name, c.byref(size)):
+                import os
+                return os.path.basename(name.value).lower()
+        finally:
+            kernel.CloseHandle(handle)
+    return ""
+
+
+def editor_style(window, thread_editor=False):
+    from live_privacy import target_style
+    return target_style(executable_name(window), thread_editor=thread_editor)
+
+
 class WinField:
+    single_line = True
+
     def __init__(self, window):
         self.window = window
         self.hwnd = focus(window).focus
         self.thread = user.GetWindowThreadProcessId(self.hwnd, None)
+        self.profile = editor_style(window)
         self.title = None
         self._check()
 
@@ -63,7 +92,7 @@ class WinField:
             user.GetWindowTextW(self.window, title, len(title))
             current = title.value.lstrip("*")
             if self.title is not None and self.title != current:
-                raise ValueError("document changed")
+                raise TargetChanged("document changed")
             self.title = current
         self.rich = kind.startswith("richedit")
 

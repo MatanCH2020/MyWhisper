@@ -509,9 +509,6 @@ nav{
 .winbar span{margin-inline-start:12px;color:var(--faint);font-size:.78rem;font-family:'JetBrains Mono',monospace;letter-spacing: 0.5px}
 .window img.shot{display:block;width:100%;opacity: 0.95;transition: opacity 0.3s ease}
 .window:hover img.shot{opacity: 1}
-.overlay-float{position:absolute;z-index:3;top:-44px;left:calc(50% - 128px);width:256px;height:auto;
-  filter:drop-shadow(0 18px 34px rgba(0,0,0,.65));animation:bob 3.4s ease-in-out infinite}
-@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
 
 /* ---------- sections ---------- */
 section{padding:90px 0;position:relative;scroll-margin-top:90px}
@@ -726,7 +723,6 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
   .split .media{order:-1}
   .nav-links{display:none}
   .nav-in{grid-template-columns:1fr auto}
-  .overlay-float{width:200px;top:-36px;left:calc(50% - 100px)}
   section{padding:70px 0}
 }
 /* mobile: center everything, no clipped text */
@@ -779,7 +775,7 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
     <span class="chip"><span class="dot"></span>תמלול מקומי כברירת מחדל</span>
     <h1>מדברים.<br><span class="grad">MyWhisper</span> כותב.</h1>
     <p class="lead">תמלול עברית מקומי ל־Windows ול־Mac עם Apple Silicon — לוחצים קיצור, מדברים,
-    ורואים את המילים תוך כדי דיבור בשדות נתמכים או בחלונית צפה. <b>Windows בגרסה יציבה · Mac בבטא לבודקים, ללא ChatGPT.</b></p>
+    ורואים את המילים תוך כדי דיבור בשדות נתמכים בלי חלון צף. <b>Windows בגרסה יציבה · Mac בבטא לבודקים, ללא ChatGPT.</b></p>
 
     <div class="cta-row">
       <a class="btn btn-lg btn-primary" href="#install">
@@ -802,7 +798,6 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
 
     <div class="stage">
       <div class="halo" aria-hidden="true"></div>
-      <img class="overlay-float" src="app-overlay.png?v=1.18.0" alt="מחוון ההקלטה הצף">
       <div class="window">
         <div class="winbar"><span class="d r"></span><span class="d y"></span><span class="d g"></span><span>MyWhisper — Matan Digital</span></div>
         <img class="shot" src="app-history-dark.png?v=1.18.0" alt="חלון ההיסטוריה של MyWhisper עם תמלולים בעברית">
@@ -887,7 +882,7 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
     <div class="steps">
       <div class="step"><span class="n">01</span>
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></svg></div>
-        <h3>לוחצים</h3><p>ב־Windows: <kbd>Ctrl + Space</kbd>. ב־Mac: <kbd dir="ltr">Control + Option + Space</kbd>. חיווי הקלטה עם טיימר וגלי קול מופיע במסך שבו נמצא העכבר.</p></div>
+        <h3>לוחצים</h3><p>ב־Windows: <kbd>Ctrl + Space</kbd>. ב־Mac: <kbd dir="ltr">Control + Option + Space</kbd>. צליל וסמל המגש מסמנים את תחילת ההקלטה.</p></div>
       <div class="step"><span class="n">02</span>
         <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l3-8 4 16 3-8h5"/></svg></div>
         <h3>מדברים</h3><p>בעברית, בקצב שלכם. אפשר לשלב אנגלית — הכיווניות נשמרת.</p></div>
@@ -956,9 +951,9 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
     <p class="sub">העדכונים האחרונים מתוך יומן השינויים של התוכנה.</p>
     <div class="release-notes">
       <ul>
-        <li><strong>הכתבה ישירה ב־Codex ובשדות נתמכים ב־Windows.</strong> לחצו בשדה והפעילו את קיצור ההכתבה. העכבר יכול לזוז. כשלא נמצא שדה מזוהה, התוצאה הסופית מועתקת ללוח אם לא העתקתם דבר אחר בינתיים.</li>
-        <li><strong>תמלול חי כברירת מחדל.</strong> המילים מתעדכנות בזמן הדיבור בשדות נתמכים או בחלונית צפה. אפשר לכבות את התכונה בהגדרות ולחזור להדבקה בסיום.</li>
-        <li><strong>עריכה תוך כדי דיבור.</strong> שינוי ידני נשמר והמשך ההכתבה עובר למיקום הסמן כשאפשר לאמת אותו. מעבר ליעד אחר משאיר את ההמשך בחלונית עם כפתורי העתקה. Esc מסיר רק קטעים שניתן לזהות בוודאות.</li>
+        <li><strong>הכתבה בשדה הפעיל בלי חלון צף.</strong> לחצו בשדה והפעילו את הקיצור. העכבר יכול לזוז. המילים מתעדכנות בשדות נתמכים. צליל וסמל המגש מסמנים הקלטה.</li>
+        <li><strong>שמירה על הטיוטה.</strong> שינוי ידני נשמר. אחרי מעבר יעד הכתיבה נעצרת. רק המשך שוודאי שלא נכתב מועתק ללוח אם הלוח לא השתנה. בלי שדה בתחילת ההקלטה מועתק הנוסח הסופי. במקרה של ספק התמלול זמין בהיסטוריה.</li>
+        <li><strong>התאמת סגנון ליעד.</strong> ב־Windows העריכה בענן יכולה להתאים את הניסוח לכלי פיתוח, לצ׳אט או לדוא״ל. הוראות מפורשות קודמות לסגנון. זיהוי היעד מקומי ואינו מפעיל ענן.</li>
         <li><strong>שכתוב בהפסקות טבעיות ב־Windows.</strong> אפשר להפעיל בנפרד בחשבון ChatGPT שנבחר. מעבר ממקומי לענן באמצע דורש אישור לשיתוף ההכתבה שכבר נאמרה. בדיקה מקומית מעכבת טקסט חשוד.</li>
         <li><strong>חיבור אופציונלי לצ׳אט בדפדפן.</strong> נוסף תוסף ניסיוני ל־Chrome ול־Edge ב־Windows, עם הפעלה ידנית לכל מסמך.</li>
       </ul>
@@ -982,13 +977,13 @@ footer a{color:var(--muted);transition:color 0.2s}footer a:hover{color:var(--tex
       <details><summary>המידע שלי נשלח לענן?<span class="plus"></span></summary><p>ב־Mac התמלול מקומי בלבד, ללא חיבור ChatGPT. ב־Windows ברירת המחדל היא תמלול מקומי ללא בקשות עריכה ל-OpenAI. בהפעלה מפורשת של „שיפור הטקסט עם ChatGPT”, עותק טקסט ההכתבה נשלח ל-OpenAI לעריכה. לחיצה על סריקת ההיסטוריה בעמוד המילון שולחת גם את היסטוריית התמלולים לתיקון. האודיו והיסטוריית ההעתקות אינם נשלחים. כיבוי המתג מפסיק עריכות, סריקה וחידוש הרשאות ברקע.</p></details>
       <details><summary>אפשר לשלב עברית ואנגלית באותה הכתבה?<span class="plus"></span></summary><p>אפשר לשלב מונחים באנגלית בתוך משפט בעברית, למשל אפליקציה ל־<bdi>iOS</bdi> ול־<bdi>Android</bdi>. בעמוד המילון מוסיפים שמות ומונחים באנגלית; תוספות חדשות מקבלות עדיפות בהכוונת התמלול. בגרסה 1.13.2 תוקן עומס בהכוונה שגרם להשמטת אנגלית. השיפור פועל מקומית גם כשהתוספת של ChatGPT כבויה. זיהוי הדיבור עדיין עלול לטעות.</p></details>
       <details><summary>אפשר לתקן תמלולים קודמים וללמוד מילים?<span class="plus"></span></summary><p>בשתי המערכות אפשר לתקן מילים ולשמור תיקונים מקומיים. ב־Windows בלבד, בעמוד המילון בוחרים „סרוק ותקן את ההיסטוריה” אחרי חיבור והפעלה מפורשת של ChatGPT. הסריקה משתמשת במשפט המלא לתיקון כתיב ותחביר ולכתיבת מונחים לועזיים באנגלית. תיקונים עקביים נלמדים להמשך, ותיקוני הקשר נשארים במשפט בלבד. בזמן הסריקה מוצגים השלב, הקבוצה, מספר התמלולים וזמן ההמתנה. בסיום נשאר סיכום עם מספר התיקונים שנשמרו וההצעות שנדחו; „הצג תוצאות” מציג טבלת לפני ואחרי. הצעה בעייתית נדחית בנפרד ואינה מבטלת תיקונים אחרים שאומתו. הסיכום והמקור נשמרים גם אחרי הפעלה מחדש וניתן לבטל את התיקונים שנשמרו. הפעולה משתמשת במכסת החשבון ואינה מתבצעת אוטומטית.</p></details>
-      <details><summary>איפה מופיע התמלול החי?<span class="plus"></span></summary><p>בשדות נתמכים המילים נכנסות ישירות לטיוטה. בצ׳אט ב־Chrome וב־Edge ב־Windows אפשר לחבר תוסף ניסיוני לפי <a href="https://github.com/MatanCH2020/MyWhisper/blob/main/docs/live-dictation-validation.md">מדריך החיבור</a>. אפשר להכתיב ישירות גם ב־Codex ב־Windows. כשאין שדה מזוהה הטקסט מועתק ללוח בסיום אם הלוח לא השתנה. במעבר לשיחה אחרת התמלול ממשיך בחלונית. אפשר לכבות תמלול חי בהגדרות. המהירות תלויה בחומרה. אין להכתיב סודות גם כאשר בדיקת הפרטיות פעילה.</p></details>
-      <details><summary>איך עוברים בין מקומי ל־AI בענן?<span class="plus"></span></summary><p>ב־Windows מופיע מתג „מקומי | AI בענן” בחלון הראשי ובחלונית ההקלטה. הבחירה נשמרת. שכתוב חי בהפסקות דורש הפעלה נפרדת בהגדרות לכל חשבון ומשתמש במכסה. בתמלול חי, מעבר לענן באמצע דורש אישור לשליחת כל ההכתבה. ביטול אינו מחזיר טקסט שכבר נשלח. בשימוש ראשון לוחצים על „הגדרת AI בענן” ואז על „התחברות ל־ChatGPT” ומשלימים את האישור בדפדפן. אם GPT-6.1 Terra זמין בחשבון הוא נבחר כברירת מחדל. אפשר לבחור כל מודל אחר מרשימת החשבון בהגדרות. במצב ענן אפשר לומר „תנסח לי מייל” ואז לדבר בחופשיות; יודבק רק הנוסח המוכן, בלי הוראות הניסוח. אפשר לשלב באותה הקלטה בקשות לטון, למבנה ולאימוג׳ים, גם בסוף הדיבור. למשל: „תנסח הודעת וואטסאפ קלילה. תודה על העזרה. ניפגש ביום ראשון. תדגיש את יום ראשון ותשלב אימוג׳ים במידה.” בהודעת וואטסאפ המודל מונחה לשלב עיצוב נתמך לפי הצורך, כמו הדגשה, נטוי, קו חוצה, ציטוטים ורשימות, ולרווח בין פסקאות. מוחזרת רק ההודעה המוכנה להדבקה, ללא הקדמה או גדרות קוד. אימוג׳ים נוספים רק כשמבקשים ובהתאם לתוכן. אפשר לבקש טקסט פשוט ללא עיצוב. תצוגת העיצוב תלויה ביישום WhatsApp: לפי מרכז העזרה, אפשרויות העיצוב החדשות במחשב זמינות ב־Web וב־Mac. ההוראות חלות על ההקלטה הנוכחית בלבד. בלי הוראות, הטקסט עובר שיפור עדין. זיהוי הדיבור נשאר במחשב ורק הטקסט נשלח ל־OpenAI. חיבור חשבון אינו מפעיל ענן. כפתור „בדוק חיבור ועיבוד” בודק את המודל על משפט דוגמה. בכשל או לאחר 20 שניות משתמשים בתמלול המקומי עם חיווי. מעבר לחלון אחר מתחילת ההקלטה משאיר את התוצאה בהיסטוריה.</p></details>
+      <details><summary>איפה מופיע התמלול החי?<span class="plus"></span></summary><p>בשדות נתמכים המילים נכנסות ישירות לטיוטה. בצ׳אט ב־Chrome וב־Edge ב־Windows אפשר לחבר תוסף ניסיוני לפי <a href="https://github.com/MatanCH2020/MyWhisper/blob/main/docs/live-dictation-validation.md">מדריך החיבור</a>. אפשר להכתיב ישירות גם ב־Codex ב־Windows. כשאין שדה מזוהה הטקסט מועתק ללוח בסיום אם הלוח לא השתנה. במעבר לשיחה אחרת הכתיבה נעצרת והתמלול זמין בהיסטוריה. אפשר לכבות תמלול חי בהגדרות. המהירות תלויה בחומרה. אין להכתיב סודות גם כאשר בדיקת הפרטיות פעילה.</p></details>
+      <details><summary>איך עוברים בין מקומי ל־AI בענן?<span class="plus"></span></summary><p>ב־Windows מופיע מתג „מקומי | AI בענן” בחלון הראשי. הבחירה נשמרת. שכתוב חי בהפסקות דורש הפעלה נפרדת בהגדרות לכל חשבון ומשתמש במכסה. בתמלול חי, מעבר לענן באמצע דורש אישור לשליחת כל ההכתבה. ביטול אינו מחזיר טקסט שכבר נשלח. בשימוש ראשון לוחצים על „הגדרת AI בענן” ואז על „התחברות ל־ChatGPT” ומשלימים את האישור בדפדפן. אם GPT-6.1 Terra זמין בחשבון הוא נבחר כברירת מחדל. אפשר לבחור כל מודל אחר מרשימת החשבון בהגדרות. במצב ענן אפשר לומר „תנסח לי מייל” ואז לדבר בחופשיות; יודבק רק הנוסח המוכן, בלי הוראות הניסוח. אפשר לשלב באותה הקלטה בקשות לטון, למבנה ולאימוג׳ים, גם בסוף הדיבור. למשל: „תנסח הודעת וואטסאפ קלילה. תודה על העזרה. ניפגש ביום ראשון. תדגיש את יום ראשון ותשלב אימוג׳ים במידה.” בהודעת וואטסאפ המודל מונחה לשלב עיצוב נתמך לפי הצורך, כמו הדגשה, נטוי, קו חוצה, ציטוטים ורשימות, ולרווח בין פסקאות. מוחזרת רק ההודעה המוכנה להדבקה, ללא הקדמה או גדרות קוד. אימוג׳ים נוספים רק כשמבקשים ובהתאם לתוכן. אפשר לבקש טקסט פשוט ללא עיצוב. תצוגת העיצוב תלויה ביישום WhatsApp: לפי מרכז העזרה, אפשרויות העיצוב החדשות במחשב זמינות ב־Web וב־Mac. ההוראות חלות על ההקלטה הנוכחית בלבד. בלי הוראות, הטקסט עובר שיפור עדין. זיהוי הדיבור נשאר במחשב ורק הטקסט נשלח ל־OpenAI. חיבור חשבון אינו מפעיל ענן. כפתור „בדוק חיבור ועיבוד” בודק את המודל על משפט דוגמה. בכשל או לאחר 20 שניות משתמשים בתמלול המקומי עם חיווי. מעבר לחלון אחר מתחילת ההקלטה משאיר את התוצאה בהיסטוריה.</p></details>
       <details><summary>איך משנים את קיצור המקלדת?<span class="plus"></span></summary><p>ישירות מתוך <b>הגדרות ← שינוי קיצור</b> — לוחצים ומקישים צירוף חדש (למשל <code>Ctrl+Alt+Space</code>), והוא מתעדכן מיד. אפשר גם לבחור קיצור מוכן מהרשימה.</p></details>
       <details><summary>Windows מציג אזהרה על קובץ ההתקנה?<span class="plus"></span></summary><p>זה SmartScreen על קבצים חדשים ללא מוניטין. הקוד פתוח וניתן לקריאה ב-GitHub; אפשר גם להתקין בפקודת ה-PowerShell שלמעלה.</p></details>
       <details><summary>בטעות התחלתי הקלטה / שכחתי מיקרופון פתוח?<span class="plus"></span></summary><p><code>Esc</code> באמצע הקלטה מבטל בלי שמירה ומסיר את התוספות שעדיין ניתן לאמת, והקלטה שנשכחה נעצרת אוטומטית אחרי 10 דקות.</p></details>
       <details><summary>איך מפעילים את התוכנה עם Windows?<span class="plus"></span></summary><p>לאחר ההתקנה פותחים PowerShell ומריצים <code dir="ltr">powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\MyWhisper\scripts\install_autostart.ps1"</code>. התוכנה תעלה ברקע לאחר הכניסה לחשבון, בלי לפתוח את החלון הראשי. לביטול אפשר להשבית את MyWhisper באפליקציות האתחול של Windows.</p></details>
-      <details><summary>יש לי שני מסכים — איפה יופיע החיווי?<span class="plus"></span></summary><p>למעלה במרכז המסך שבו נמצא העכבר בתחילת ההקלטה. החיווי נשאר שם לאורך ההקלטה והתמלול, בלי לקחת את הפוקוס משדה הטקסט.</p></details>
+      <details><summary>יש לי שני מסכים — איפה יופיע החיווי?<span class="plus"></span></summary><p>סמל המגש מציג את מצב ההקלטה. הזזת העכבר בין מסכים אינה משנה את שדה ההכתבה.</p></details>
     </div>
   </div>
 </section>

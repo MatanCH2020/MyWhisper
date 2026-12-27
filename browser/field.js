@@ -72,8 +72,13 @@
       throw new Error();
     }
     const s = read();
-    if (s.text.length > 60000 || (away && !['check', 'resume'].includes(cmd.op))) throw new Error();
-    if (cmd.op === 'resume') away = false;
+    if (s.text.length > 60000 || away) throw new Error();
+    if (cmd.op === 'open') {
+      const sites = new Map([['mail.google.com','mail'], ['outlook.live.com','mail'],
+        ['outlook.office.com','mail'], ['web.whatsapp.com','chat'], ['chatgpt.com','chat'],
+        ['web.telegram.org','chat'], ['github.dev','development']]);
+      s.profile = sites.get(location.hostname) || 'neutral';
+    }
     if (cmd.op !== 'replace') return s;
     const {start, end, value, expected} = cmd;
     if (s.text !== expected.text || s.start !== expected.start || s.end !== expected.end ||

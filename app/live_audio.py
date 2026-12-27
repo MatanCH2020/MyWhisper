@@ -48,6 +48,7 @@ class LiveDecoder:
         self.offset = self.last = self.index = self.overlap = 0
         self.previous = ""
         self.reference = []
+        self.reconcile = True
         self.total = 0
         self.slow = getattr(self.model, "device", None) == "cpu"
 
@@ -61,9 +62,22 @@ class LiveDecoder:
             text = without_overlap(self.previous, text)
         return text
 
+    def split(self, chunks):
+        """Finalize a caret boundary without terminating or reusing prior audio."""
+        self.reconcile = False
+        self.reference.clear()
+        for update in self.feed(chunks, final=True):
+            if update.final:
+                update = Segment(update.index, update.text, True, update.end, forced=True)
+            yield update
+        self.offset = self.total
+        self.audio = np.empty(0, dtype=np.float32)
+        self.last = self.overlap = 0
+        self.reference.clear()
+
     def feed(self, chunks, final=False):
         self.total += sum(a.size for a in chunks)
-        if not self.slow and self.total <= self.rate * 26:
+        if self.reconcile and not self.slow and self.total <= self.rate * 26:
             self.reference.extend(chunks)
         else:
             self.reference.clear()
@@ -149,6 +163,11 @@ class AudioWorker:
         if chunks or final:
             self.pending.put((chunks, final))
 
+    def split(self):
+        # All samples queued so far belong to the previous caret. A marker
+        # prevents coalescing them with speech captured after a manual edit.
+        self.pending.put(([], None))
+
     def cancel(self):
         self.aborted.set()
         self.pending.put(([], True))
@@ -157,7 +176,7 @@ class AudioWorker:
         try:
             while not self.aborted.is_set():
                 chunks, final = self.pending.get()
-                while not final:
+                while final is False:
                     try:
                         more, final = self.pending.get_nowait()
                     except queue.Empty:
@@ -165,7 +184,9 @@ class AudioWorker:
                     chunks.extend(more)
                 if self.aborted.is_set():
                     return
-                for update in self.decoder.feed(chunks, final):
+                updates = (self.decoder.split(chunks) if final is None
+                           else self.decoder.feed(chunks, final))
+                for update in updates:
                     if self.aborted.is_set():
                         return
                     self.emit(update)

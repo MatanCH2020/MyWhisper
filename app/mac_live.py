@@ -1,5 +1,5 @@
 """Accessibility-backed plain text field access, Qt main thread only."""
-from live_field import Snapshot, index, utf16
+from live_field import TargetChanged, Snapshot, index, utf16
 from macos_system import AX, ax_value, same_destination
 
 
@@ -17,7 +17,7 @@ class MacField:
 
     def snapshot(self):
         if not same_destination(self.window):
-            raise ValueError("focus changed")
+            raise TargetChanged("focus changed")
         text = ax_value(self.field, "AXValue")
         span = ax_value(self.field, "AXSelectedTextRange")
         if span is None or not isinstance(text, str) or len(text) > 60000:

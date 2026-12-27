@@ -38,7 +38,7 @@ def hud_position(available, size):
 class Overlay(QWidget):
     CARD_W, CARD_H, SHADOW = 360, 160, 8
 
-    def __init__(self, level_provider):
+    def __init__(self, level_provider, *, status_only=False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
                          | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
         self.setWindowTitle("MyWhisper — Recording HUD")
@@ -53,7 +53,7 @@ class Overlay(QWidget):
         # The HUD always has a dark surface, independent of the main window.
         self.mode.setStyleSheet(theme.build_qss(theme.DARK))
         self.level_provider = level_provider
-        self.live = False
+        self.status_only = status_only
         self.state = "idle"
         self.frame = 0
         self._started = 0.0
@@ -113,7 +113,7 @@ class Overlay(QWidget):
     def set_state(self, state):
         previous = self.state
         self.state = state if state in ("recording", "transcribing", "polishing") else "idle"
-        if self.state == "idle":
+        if self.status_only or self.state == "idle":
             self._timer.stop()
             self._entrance.stop()
             self.hide()
@@ -213,7 +213,7 @@ class Overlay(QWidget):
             p.drawArc(QRectF(s + 325, s + 15, 16, 16), angle * 16, 265 * 16)
         # Top row: timer | 12px gap | title | 12px gap | icon.
         self._text(p, QRectF(s + 100, s + 10, 208, 26),
-                   ("תמלול חי" if self.live else "מקליט") if recording else "מעבד עם AI בענן" if self.state == "polishing" else "מתמלל במחשב",
+                   "מקליט" if recording else "מעבד עם AI בענן" if self.state == "polishing" else "מתמלל במחשב",
                    15, "#F5F6FA", rtl=True, bold=True)
         self._text(p, QRectF(s + 14, s + 10, 74, 26),
                    f"{self._elapsed // 60:02d}:{self._elapsed % 60:02d}", 16, accent)

@@ -59,7 +59,7 @@ class Destination:
                 and bool(CF.CFEqual(self.element, other.element)))
 
 
-def _foreground():
+def _foreground(*, reject_secure=False):
     if not accessibility_allowed():
         return None
     app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
@@ -72,13 +72,19 @@ def _foreground():
     if window is None or field is None:
         return None
     if ax_value(field, AX.kAXSubroleAttribute) == "AXSecureTextField":
+        if reject_secure:
+            from live_field import SecureInput
+            raise SecureInput
         return None
     return Destination(pid, window, field)
 
 
-def foreground_window():
+def foreground_window(*, guard=None):
+    from live_field import SecureInput
     try:
-        return on_main(_foreground)
+        return on_main(lambda: _foreground(reject_secure=guard is not None))
+    except SecureInput:
+        guard.secure = True
     except Exception:
         return None
 
@@ -91,7 +97,8 @@ def same_destination(destination):
 class DestinationGuard:
     """Observe every focus transition, including an away-and-back transition."""
     def __init__(self):
-        self.window = foreground_window()
+        self.secure = False
+        self.window = foreground_window(guard=self)
         self.changed = threading.Event()
         self._observer = self._workspace_token = self._application = None
         self._callback = None

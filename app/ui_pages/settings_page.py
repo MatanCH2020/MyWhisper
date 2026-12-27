@@ -210,6 +210,9 @@ class SettingsPageMixin:
         cbox = cc.content
         self._live_switch = self._dictation_switch(cbox, "תמלול חי", "live_dictation", True)
         cbox.addWidget(self._hint("הטקסט מתעדכן בשדה הפעיל בזמן הדיבור. בלי שדה מזוהה, התוצאה תועתק ללוח בסיום."))
+        if self.ui.cloud_supported:
+            self._smart_style = self._dictation_switch(cbox, "התאמת סגנון ליעד", "smart_style", True)
+            cbox.addWidget(self._hint("זיהוי היעד מקומי. שכתוב לפי סגנון דורש הפעלה נפרדת של עריכה בענן."))
         crow = QHBoxLayout()
         crow.addStretch(1)
         self._clip_count_lbl = QLabel("")
