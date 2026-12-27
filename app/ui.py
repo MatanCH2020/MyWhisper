@@ -618,7 +618,10 @@ class MainWindow(HistoryPageMixin, DictionaryPageMixin, SettingsPageMixin, Frame
         self.body.addWidget(self.mode_selector)
         self.live_prompt = QWidget()
         prompt = QHBoxLayout(self.live_prompt)
-        prompt.addWidget(QLabel("לשלוח ל־ChatGPT גם את כל מה שכבר הוכתב בהקלטה זו?"))
+        question = QLabel("לשלוח ל־ChatGPT את כל ההכתבה, כולל מה שכבר נאמר?")
+        question.setWordWrap(True)
+        question.setTextFormat(Qt.PlainText)
+        prompt.addWidget(question, 1)
         for key, label in (("decline", "הישאר מקומי"), ("confirm", "אישור שליחה")):
             button = QPushButton(label)
             button.setAutoDefault(False)

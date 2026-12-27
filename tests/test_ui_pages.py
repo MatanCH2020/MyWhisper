@@ -46,6 +46,29 @@ class PagesTest(unittest.TestCase):
         qapp.processEvents()
         return ui, window
 
+    def test_live_consent_fits_minimum_window_and_needs_an_explicit_click(self):
+        from PySide6.QtWidgets import QLabel, QPushButton
+        ui, w = self.settings()
+        w.resize(720, 560)
+        answer = Mock()
+        ui.live_confirmation(answer)
+        qapp.processEvents()
+        prompt = w.live_prompt
+        self.assertTrue(prompt.isVisible())
+        label = prompt.findChild(QLabel)
+        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+        self.assertIn("ChatGPT", label.text())
+        buttons = {button.text(): button for button in prompt.findChildren(QPushButton)}
+        self.assertEqual(set(buttons), {"הישאר מקומי", "אישור שליחה"})
+        for button in buttons.values():
+            self.assertTrue(prompt.rect().contains(button.geometry()))
+            self.assertFalse(button.isDefault())
+        answer.assert_not_called()
+        buttons["אישור שליחה"].click()
+        answer.assert_called_once_with("confirm")
+        ui.live_confirmation(None)
+        self.assertFalse(prompt.isVisible())
+
     def test_settings_first_view_and_keyboard_disclosures(self):
         ui, w = self.settings()
         scroll = w.stack.widget(2)

@@ -168,12 +168,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixtures", type=Path)
     parser.add_argument("--codex", action="store_true")
+    parser.add_argument("--gain", type=float, choices=(1.0, .5, .25), default=1.0)
     args = parser.parse_args()
     qt = QApplication([])
     if args.codex:
         with destination(True):
             pass
     samples = decode_audio(str(args.fixtures / "10021985945417760756.wav"))
+    samples *= args.gain
     model = Transcriber(dict(DEFAULTS, device="cuda"))
     model.load()
     expected = model.transcribe(samples)

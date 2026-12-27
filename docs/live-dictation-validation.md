@@ -72,6 +72,8 @@
 
 בכל ריצה אומתו 13 כתיבות כולל הסיום ונצפו אפס חלונות. ב־Chrome מבודד עם n8n נמדדו 12 שינויים, 247 מ״ש עד העדכון הראשון ו־1,810 מ״ש להשלמה. התוצאה תאמה לתמלול הייחוס של המודל. עריכה ידנית, אובדן אימות זמני, שינוי שיחה, לוח, הסכמה, סודות ותשובות מאוחרות נבדקו גם בהדמיה.
 
+באותו פקד ריק, בהנמכת המשרעת לחצי התקבלו 11 עדכונים לפני עצירה והפער הארוך ביותר היה 1.58 שניות. ברבע משרעת התקבלו שישה עדכונים עם פער של עד 3.03 שניות. שתי התוצאות הסופיות המקומיות תאמו לייחוס המקורי. דיבור חלש עדיין עלול לגרום לפער מורגש בין מילים.
+
 טרם אומתה הגרסה הזאת בשדה אמיתי של Codex. בדיקת Codex דורשת מיקוד מראש בשדה ריק בשיחת MyWhisper. היא נעצרת אם השדה אינו מתאים. נתוני הפקד המוסתר ו־Chrome אינם מדידות של Codex.
 
 ## שחזור בדיקות
@@ -86,6 +88,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 & $py -m pip check
 & $py scripts\sync_release.py --check
 & $py scripts\check_inline_windows.py test-artifacts
+& $py scripts\check_inline_windows.py test-artifacts --gain 0.25
 # Only with the empty test composer focused in Codex
 & $py scripts\check_inline_windows.py test-artifacts --codex
 & $py scripts\check_live_dictation.py test-artifacts --count 30
