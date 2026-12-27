@@ -347,6 +347,26 @@ class LiveAudioTests(unittest.TestCase):
             self.assertTrue(final.final)
             self.assertEqual(len(model.transcribe.call_args.args[0]), 12000)
 
+    def test_trailing_silence_at_stop_needs_only_one_full_decode(self):
+        model = Mock(device="cuda")
+        model.transcribe.return_value = "משפט שלם"
+        decoder = LiveDecoder(model, 16000)
+        audio = np.r_[np.ones(16000), np.zeros(12800)].astype("float32")
+        result, = decoder.feed([audio], final=True)
+        self.assertEqual(result, Segment(0, "משפט שלם", True, len(audio), True))
+        model.transcribe.assert_called_once()
+        self.assertFalse(model.transcribe.call_args.kwargs["preview"])
+        np.testing.assert_array_equal(model.transcribe.call_args.args[0], audio)
+
+    def test_internal_pause_followed_by_speech_at_stop_keeps_both_segments(self):
+        model = Mock(device="cuda")
+        model.transcribe.side_effect = ["מחר", "ניפגש", "מחר ניפגש"]
+        decoder = LiveDecoder(model, 16000)
+        audio = np.r_[np.ones(16000), np.zeros(12800), np.ones(8000)].astype("float32")
+        results = list(decoder.feed([audio], final=True))
+        self.assertEqual([s.text for s in results if s.closed], ["מחר", "ניפגש"])
+        self.assertEqual(results[-1].reconciled, "מחר ניפגש")
+
     def test_new_tail_is_visible_before_the_second_full_pass(self):
         model = Mock(device="cuda")
         model.transcribe.side_effect = ["מחר", "בבוקר", "מחר בבוקר."]

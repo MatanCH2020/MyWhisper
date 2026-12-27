@@ -113,9 +113,11 @@ class LiveDecoder:
                 stops = voiced[(gaps * step >= self.pause) & (voiced * step >= self.overlap)]
                 if len(stops):
                     cut = int(stops[0] + 1) * step + self.pause // 2
-            # On CPU avoid running a queue of slow overlapping previews and
-            # a second final pass. Never drop frames coming in during decode.
-            if self.slow and final and n < self.window:
+            # At stop, trailing silence alone should not split a short window
+            # and trigger a second full decode. Keep every sample (including
+            # quiet endings). A genuine internal pause still splits on GPU.
+            # CPU always avoids a second pass on short recordings.
+            if final and n < self.window and (self.slow or (cut and voiced[-1] * step < cut)):
                 cut = None
             forced = n >= self.window and (cut is None or cut > self.window)
             if forced:
