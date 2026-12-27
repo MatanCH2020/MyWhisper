@@ -252,6 +252,21 @@ class DictationIntegration(unittest.TestCase):
 
 
 class LiveAudioTests(unittest.TestCase):
+    def test_quiet_speech_between_pauses_and_low_background_noise(self):
+        model = Mock()
+        model.transcribe.return_value = "בדיקה"
+        d = LiveDecoder(model, 16000)
+        quiet = np.full(6400, .00045, dtype="float32")
+        self.assertEqual(list(d.feed([quiet])), [])
+        model.transcribe.assert_not_called()
+        # A quiet voice well below the old fixed gate, with short gaps.
+        speech = np.tile(np.repeat(np.array([.00004, .0008, .0007, .0009], dtype="float32"), 320), 5)
+        self.assertFalse(list(d.feed([speech]))[0].closed)
+        self.assertFalse(list(d.feed([speech]))[0].closed)
+        self.assertTrue(list(d.feed([np.zeros(12800, dtype="float32")]))[0].closed)
+        self.assertFalse(list(d.feed([speech]))[0].closed)
+        self.assertTrue(list(d.feed([], True))[-1].final)
+
     def test_early_words_then_pause(self):
         model = Mock()
         model.transcribe.return_value = "שלום"

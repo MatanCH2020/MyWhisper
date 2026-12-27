@@ -75,7 +75,17 @@ class LiveDecoder:
             frames = self.audio[:n // step * step].reshape(-1, step)
             rms = np.sqrt(np.mean(frames ** 2, axis=1))
             # Amplitude schedules previews. Closed segments use configured VAD.
+            # Quiet speech can stay below the ordinary gate for a whole
+            # sentence. Require contrast with the floor and several frames
+            # before lowering it, so steady low noise won't trigger previews.
             voiced = np.flatnonzero(rms > .0015)
+            if len(rms) >= 10:
+                floor = float(np.percentile(rms, 10))
+                gate = max(.00030, 3 * floor)
+                if gate < .0015:
+                    soft = np.flatnonzero(rms > gate)
+                    if len(soft) >= 3:
+                        voiced = soft
             cut = None
             if len(voiced):
                 gaps = np.diff(np.r_[voiced, len(frames)])
