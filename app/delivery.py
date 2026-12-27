@@ -69,6 +69,7 @@ class DestinationGuard:
         self.verified_accessible_edit = False
         self.probing_edit = False
         self.pending_name_change = False
+        self.blocked_by = None
         self._identity = None
         self._user = None
 
@@ -78,22 +79,26 @@ class DestinationGuard:
         # Never let an exception cross a native callback boundary.
         try:
             if event == _FOREGROUND:
-                if hwnd != self.window:
-                    self.changed.set()
+                if hwnd == self.window:
+                    return
             elif (event == _NAME_CHANGE and (self.verified_accessible_edit or self.probing_edit)
-                  and obj == -4 and child
-                  and self._identity and hwnd == self._identity[1]):
+                  and obj == -4 and child and hwnd and hwnd != self.window
+                  and self._identity and (hwnd == self._identity[1] or self._user.IsChild(self.window, hwnd))):
                 # Chromium publishes accessible-name updates for unrelated
-                # descendants, including streaming status and elapsed time.
+                # descendants (including sibling renderers), e.g. streaming status.
                 # The live editor rechecks document title, frame and editor ID.
                 self.pending_name_change = True
                 return
-            elif event == _DOCUMENT_LOAD or not hwnd or hwnd in (self.window, self._identity[1]):
-                self.changed.set()
-            elif self._user.IsChild(self.window, hwnd):
-                self.changed.set()
+            elif (event != _DOCUMENT_LOAD and hwnd and hwnd not in (self.window, self._identity[1])
+                  and not self._user.IsChild(self.window, hwnd)):
+                return
+            # Only record the event category, never window IDs, names or content.
+            scope = ("window" if hwnd == self.window else
+                     "editor" if hwnd == self._identity[1] else "other")
+            self.blocked_by = f"event_{event:x}_{scope}" + ("_child" if obj == -4 and child else "")
         except Exception:
-            self.changed.set()
+            self.blocked_by = "callback"
+        self.changed.set()
 
     def start(self):
         if not self.window or self._hooks:

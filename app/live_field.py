@@ -83,11 +83,21 @@ class Draft:
     def paused(self):
         return self.selecting or self.deadline is not None
 
+    def _lost_target(self, exc):
+        # Exceptions can include user content. Only classify known checks.
+        detail = exc.args[0] if exc.args and type(exc.args[0]) is str else None
+        self.blocked_by = detail.replace(" ", "_") if detail in (
+            "window changed", "field changed", "missing thread", "different thread",
+            "unverified thread", "conversation changed", "text changed before selection",
+            "draft changed", "caret moved", "editor changed before selection",
+            "focus lost", "document changed", "focus changed") else "field"
+        self.detach()
+
     def read(self):
         try:
             return self.field.snapshot() if self.field else None
-        except (TargetChanged, SecureInput):
-            self.detach("target")
+        except (TargetChanged, SecureInput) as exc:
+            self._lost_target(exc)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
             return None
 
@@ -199,8 +209,8 @@ class Draft:
             self.field.replace(old, start, end, value)
         except InputBusy:
             return self._defer_input()
-        except (TargetChanged, SecureInput):
-            self.detach()
+        except (TargetChanged, SecureInput) as exc:
+            self._lost_target(exc)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
             # Even an exception can follow a successful input operation.
             pass

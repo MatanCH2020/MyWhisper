@@ -81,6 +81,26 @@ class MixedDictationTest(unittest.TestCase):
         self.assertEqual(tr.fallback_reason, "CUDA out of memory")
         self.assertEqual(cpu.transcribe.call_count, 1)
 
+    def test_preview_warmup_uses_only_synthetic_silence_without_user_vocabulary(self):
+        tr = self.transcriber(initial_prompt="private")
+        tr.device = "cpu"
+        tr.warm_preview()
+        tr.model.transcribe.assert_not_called()
+        tr.device = "cuda"
+        tr.warm_preview()
+        args = tr.model.transcribe.call_args
+        self.assertEqual(args.args[0].shape, (6400,))
+        self.assertFalse(args.args[0].any())
+        self.assertNotIn("initial_prompt", args.kwargs)
+        self.assertNotIn("hotwords", args.kwargs)
+        self.assertEqual(list(tr.model.transcribe.return_value[0]), [])
+        self.assertEqual(tr.last_diagnostics, {})
+        tr.model.transcribe.side_effect = RuntimeError("private")
+        with self.assertLogs("transcriber", level="WARNING") as logs:
+            tr.warm_preview()
+        self.assertNotIn("private", str(logs.output))
+        self.assertTrue(tr.is_loaded())
+
     def test_empty_audio_does_not_load_or_decode(self):
         tr = self.transcriber()
         self.assertEqual(tr.transcribe(np.array([], dtype=np.float32)), "")

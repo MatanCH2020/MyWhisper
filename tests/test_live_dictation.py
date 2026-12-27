@@ -444,6 +444,62 @@ class SessionTests(unittest.TestCase):
         self.session._save_result("בדיקה")
         self.app.ui.feedback.assert_called_with("save_error")
 
+    def test_guard_diagnostics_do_not_log_arbitrary_editor_errors(self):
+        from live_field import TargetChanged
+        s = self.start()
+        with patch.object(self.field, "snapshot", side_effect=TargetChanged("private text")), \
+                self.assertLogs("live", level="INFO") as records:
+            s._decoded(Segment(0, "בוקר טוב", True, 100, True))
+        self.assertIn("cause=field ", records.output[0])
+        self.assertNotIn("private", str(records.output))
+        self.assertNotIn("בוקר", str(records.output))
+
+    def test_single_insert_waits_for_stop_keys_then_acks_once(self):
+        self.field.insert_only = True
+        s = self.start()
+        s.stop([], False)
+        with patch.object(self.field, "replace", side_effect=InputBusy):
+            s._decoded(Segment(0, "בוקר טוב לכולם", True, 100, True))
+            self.assertTrue(s.active)
+            self.assertFalse(self.field.writes)
+        s.tick()
+        self.assertFalse(s.active)
+        self.assertEqual(self.field.value.text, "קיים בוקר טוב לכולם")
+        self.assertEqual(self.field.writes, 1)
+
+    def test_insert_once_after_cloud_or_local_fallback(self):
+        self.enable(False)
+        for edited in (True, False):
+            self.field = Field("קיים", insert_only=True)
+            s = self.start()
+            self.app.ui.feedback.assert_called_with("deferred")
+            s._decoded(Segment(0, "בוקר", False, 50))
+            s.stop([], False)
+            s._decoded(Segment(0, "בוקר טוב לכולם", True, 100, True))
+            self.assertEqual(self.field.writes, 0)
+            s._edited(s.ticket, EditResult("בוקר טוב לכולם!", "edited") if edited else None)
+            self.assertFalse(s.active)
+            self.assertEqual(self.field.writes, 1)
+            self.assertEqual(self.field.value.text, "קיים בוקר טוב לכולם" + ("!" if edited else ""))
+
+    def test_insert_once_never_resumes_after_switch_or_edit(self):
+        for change in ("focus", "manual", "cancel"):
+            self.field, self.guard = Field("קיים", insert_only=True), Guard()
+            s = self.start()
+            s._decoded(Segment(0, "בוקר", False, 50))
+            if change == "cancel":
+                s.cancel()
+            elif change == "focus":
+                self.guard.ok = False
+                s.tick()
+                self.guard.ok = True
+            else:
+                self.field.move("ידני", 0)
+            s._decoded(Segment(0, "בוקר טוב לכולם", True, 100, True))
+            self.assertFalse(s.active)
+            self.assertEqual(self.field.writes, 0)
+            self.app.ui.copy_to_clipboard.assert_not_called()
+
     def test_no_cloud_or_intermediate_history(self):
         s = self.start()
         s._decoded(Segment(0, "דניאל", False, 100))

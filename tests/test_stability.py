@@ -27,6 +27,31 @@ from clipwatch import ClipboardWatcher
 qapp = QApplication.instance() or QApplication([])
 
 
+class NativeHotkeyTest(unittest.TestCase):
+    def test_consume_dispatch_before_qt_can_retimestamp_and_replay_the_message(self):
+        import ctypes
+        import hotkey
+        filt = hotkey._HotkeyFilter()
+        callback = MagicMock()
+        filt.add(1, callback)
+        msg = ctypes.wintypes.MSG()
+        msg.hWnd, msg.message, msg.wParam, msg.time = 42, hotkey.WM_HOTKEY, 1, 130
+        def send():
+            return filt.nativeEventFilter(b"windows_generic_MSG", ctypes.addressof(msg))[0]
+        with patch.object(hotkey, "_hwnd", 42):
+            self.assertTrue(send())
+            self.assertTrue(send())
+            callback.assert_called_once()
+            msg.time += 100
+            self.assertTrue(send())
+            self.assertEqual(callback.call_count, 2)
+            msg.hWnd = 43
+            self.assertFalse(send())
+            msg.hWnd, msg.wParam = 42, 2
+            self.assertFalse(send())
+            self.assertEqual(callback.call_count, 2)
+
+
 class PersistenceTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

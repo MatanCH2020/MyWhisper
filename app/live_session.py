@@ -273,6 +273,12 @@ class LiveSession(QObject):
         self._cancel_request()
         if not self.retired:
             self.app.ui.live_confirmation(None)
+        if self.draft.reason == "target":
+            log.info("Live guard cause=%s framed=%d whole=%d",
+                     getattr(self.draft, "blocked_by", None) or getattr(self.guard, "blocked_by", None)
+                     or ("background" if self.background else "focus"),
+                     bool(getattr(self.guard, "verified_accessible_edit", False)),
+                     bool(getattr(self.draft.field, "whole_draft", False)))
         log.info("Live end reason=%s verified_updates=%d",
                  self.draft.reason or ("finished" if self.final else "cancelled"), self.draft.updates)
         if hasattr(self.draft.field, "close"):

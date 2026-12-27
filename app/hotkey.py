@@ -82,9 +82,12 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
         if et == b"windows_generic_MSG":
             msg = wintypes.MSG.from_address(int(message))
             if msg.message == WM_HOTKEY:
-                # Qt delivers each message to native filters twice (dispatcher +
-                # window proc). A real second press has a different .time, so
-                # skip only an identical back-to-back delivery.
+                # Only consume registrations belonging to our hidden host.
+                # A callback may pump Qt/COM messages (first microphone open,
+                # UIA startup), changing GetMessageTime before a second pass
+                # through the window proc. Consume at the first delivery.
+                if not _hwnd or msg.hWnd != _hwnd or int(msg.wParam) not in self._cbs:
+                    return False, 0
                 identity = (int(msg.wParam), int(msg.time), int(msg.lParam))
                 if identity != self._last:
                     self._last = identity
@@ -98,6 +101,7 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
                             # Never let a callback error die silently inside the
                             # Qt native filter — it would look like a dead hotkey.
                             log.exception("Hotkey callback raised")
+                return True, 0
         return False, 0
 
 

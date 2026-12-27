@@ -1035,6 +1035,10 @@ class Mywishper(QObject):
     def _load_model(self):
         try:
             self.transcriber.load()
+            if (not IS_MAC and not self._model_ever_ready and not self._closing
+                    and not self._fullscreen_paused and self._state == State.IDLE
+                    and self.config.get("live_dictation") is True):
+                self.transcriber.warm_preview()
         except Exception:
             log.exception("Model load failed")
             self._load_finished.emit(False)

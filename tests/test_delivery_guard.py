@@ -44,6 +44,20 @@ class DeliveryGuardTest(unittest.TestCase):
                 self.assertTrue(guard.unchanged())
                 guard._callback(1, event, 124, -4, -1200, 88, 0)
                 self.assertFalse(guard.unchanged())
+                self.assertEqual(guard.blocked_by, f"event_{event:x}_editor_child")
+                guard.close()
+
+    def test_renderer_sibling_name_exception_requires_bound_thread_and_client_child(self):
+        with patch.object(delivery, "foreground_window", return_value=123), \
+                patch.object(delivery.ctypes, "WinDLL") as dll:
+            dll.return_value.IsChild.return_value = 1
+            for bound, hwnd, obj, child in ((False, 125, -4, -7), (True, 125, 0, 0),
+                                            (True, 123, -4, -7), (True, 125, -4, 0),
+                                            (True, 0, -4, -7)):
+                guard = delivery.DestinationGuard().start()
+                guard.verified_accessible_edit = bound
+                guard._callback(1, 0x800C, hwnd, obj, child, 88, 0)
+                self.assertFalse(guard.unchanged())
                 guard.close()
 
     def test_failed_unhook_keeps_native_callback_alive_but_blocked(self):

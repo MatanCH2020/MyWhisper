@@ -30,6 +30,29 @@ class WinEditTest(unittest.TestCase):
         self.enterContext(patch("win_live.focus", return_value=SimpleNamespace(focus=handle)))
         return handle
 
+    def test_sibling_accessible_name_changes_keep_live_text_without_masking_navigation(self):
+        from win_live import WinField
+        from delivery import DestinationGuard
+        native = WinField(self.create())
+        native._call(0xB1, 5, 5)
+        guard = DestinationGuard()
+        guard.window, guard._identity = 123, (88, 124)
+        guard._user = Mock()
+        guard._user.IsChild.return_value = True
+        guard.unchanged = lambda: not guard.changed.is_set()
+        guard.verified_accessible_edit = True
+        draft = Draft(native, guard)
+        final = "בדיקת משפט שלם עם Python עד המילה האחרונה"
+        for text in ("בדיקת", "בדיקת משפט", final):
+            draft.update(text)
+            self.assertEqual(native.snapshot().text, "קיים " + text)
+            guard._observe(1, 0x800C, 125, -4, -1200, 88, 0)
+        self.assertEqual(draft.updates, 3)
+        guard._observe(1, 0x8005, 125, -4, -1200, 88, 0)
+        draft.update(final + " אחר")
+        self.assertTrue(draft.detached)
+        self.assertEqual(native.snapshot().text, "קיים " + final)
+
     def test_real_utf16_selection_and_undo(self):
         from win_live import WinField
         editor = WinField(self.create())

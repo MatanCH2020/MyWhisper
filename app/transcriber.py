@@ -96,6 +96,25 @@ class Transcriber:
             if self.model is None:
                 self.model = self._load_model(self.config)
 
+    def warm_preview(self):
+        """Pay first-use CUDA initialization on the loader, never use a microphone."""
+        with self._lock:
+            if self.device != "cuda" or self.model is None:
+                return
+            try:
+                started = time.monotonic()
+                segments, _ = self.model.transcribe(
+                    np.zeros(6400, dtype=np.float32), language=self.language,
+                    task="transcribe", beam_size=1, temperature=0.0, max_new_tokens=4,
+                    vad_filter=False, condition_on_previous_text=False)
+                # Inference is lazy. Discard all output, including diagnostics.
+                for _ in segments:
+                    pass
+                log.info("Live preview ready in %.3fs", time.monotonic() - started)
+            except Exception as exc:
+                # Optional optimization. Real inference retains CPU fallback.
+                log.warning("Preview preparation skipped: %s", type(exc).__name__)
+
     def ensure_loaded(self):
         """Load the model if it was released; safe to call before every use."""
         self.load()
