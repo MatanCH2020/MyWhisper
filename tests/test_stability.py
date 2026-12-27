@@ -207,11 +207,26 @@ class LifecycleTest(unittest.TestCase):
 
     def test_initial_load_failure_can_be_retried(self):
         self.app._model_ever_ready = False
+        self.app.transcriber.cached_path = None
         self.app.transcriber.is_loaded.return_value = False
         self.app._start_load_async = MagicMock()
         self.app.toggle()
         self.app._start_load_async.assert_called_once()
         self.app.recorder.start.assert_not_called()
+
+    def test_cached_cold_start_records_and_stops_before_load_finishes(self):
+        a = self.app
+        a._model_ever_ready = False
+        a.transcriber.is_loaded.return_value = False
+        a.transcriber.cached_path = "local-model"
+        a._start_load_async = MagicMock()
+        a._stop_and_transcribe = MagicMock()
+        with patch.object(main, "IS_MAC", False):
+            a.toggle()
+            a.recorder.start.assert_called_once()
+            a.toggle()
+            a._stop_and_transcribe.assert_called_once()
+        a._start_load_async.assert_called_once()
 
     def test_extra_toggles_while_transcribing_are_ignored(self):
         self.app._state = main.State.TRANSCRIBING

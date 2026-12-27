@@ -70,7 +70,7 @@ import sounds
 import safe_json
 import theme
 from config import load_config, save_config
-from live_session import LiveSession, clipboard_generation
+from live_session import LiveSession, clipboard_generation, clipped_edit
 from live_field import SecureInput
 from live_privacy import screen
 from recorder import Recorder, has_input_device, list_input_devices, MicMonitor, MicrophoneUnavailable
@@ -653,15 +653,16 @@ class Mywishper(QObject):
                 self._state = State.IDLE
                 if self._sync_fullscreen():
                     return
-            if not self.transcriber.is_loaded():
-                if not self._model_ever_ready:
+            if not self.recorder.recording and not self.transcriber.is_loaded():
+                cached = not IS_MAC and self.transcriber.cached_path is not None
+                if not self._model_ever_ready and not cached:
                     self._start_load_async()
                     self.ui.feedback("loading")
                     # First-ever load may still be downloading — don't record yet.
                     self.tray.notify("MyWhisper",
                                      "מודל התמלול עדיין נטען — נסה שוב בעוד רגע.")
                     return
-                # Released to save resources: warm it up now; the transcription
+                # Cached cold start or idle release: warm up now. The transcription
                 # worker waits for it. Recording itself needs no model.
                 self._start_load_async()
             if self._state == State.TRANSCRIBING:
@@ -861,6 +862,9 @@ class Mywishper(QObject):
                         self.ui.set_overlay_state("polishing")
                     edit = self.text_editor.edit(logical, cloud_model, **(
                         {"generation": generation} if generation is not None else {}))
+                    if edit.status == "edited" and clipped_edit(original, edit.text):
+                        from dataclasses import replace
+                        edit = replace(edit, text=original, status="incomplete")
                     logical = edit.text
                     if screen(logical, final=True) != "allow":
                         outcome = "blocked"
@@ -1059,7 +1063,7 @@ class Mywishper(QObject):
                 "MyWhisper — מצב CPU",
                 "טעינת ה-GPU נכשלה, התמלול ירוץ על המעבד (איטי יותר). "
                 "בדוק דרייבר NVIDIA וספריות CUDA (setup.ps1).", "warning")
-        elif first_ready and self._startup and self._hotkey_ready:
+        elif first_ready and self._startup and self._hotkey_ready and self._state == State.IDLE:
             mic_name = self.config.get("input_device")
             mic_available = (any(name == mic_name for _, name in list_input_devices())
                              if mic_name else has_input_device())

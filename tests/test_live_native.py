@@ -102,6 +102,10 @@ class WinEditTest(unittest.TestCase):
         field.text = Mock()
         field.text.DocumentRange.GetText.return_value = visual
         field._logical_value = Mock(return_value=logical)
+        field.element = field._static_text = Mock()
+        leaves = field.element.FindAll.return_value
+        leaves.Length = 1
+        leaves.GetElement.return_value.CurrentName = logical
         field.value = Mock()
         old = Snapshot(logical, 7, 7)
         field.snapshot = Mock(side_effect=[old, Snapshot("ידני", 4, 4)])
@@ -119,6 +123,46 @@ class WinEditTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 field.replace(old, 2, 7, "אחר")
             field.value.SetValue.assert_called_once()
+            send.assert_not_called()
+
+    def test_prosemirror_first_word_revision_uses_one_verified_write(self):
+        from live_field import Snapshot
+        from uia_live import AccessibleField
+        field = AccessibleField.__new__(AccessibleField)
+        field.whole_draft = True
+        field.element = field._static_text = Mock()
+        leaves = field.element.FindAll.return_value
+        leaves.Length = 1
+        leaves.GetElement.return_value.CurrentName = "מחר"
+        field.text = Mock()
+        field.text.DocumentRange.GetText.return_value = "מחר"
+        field.value = Mock()
+        before = Snapshot("מחר", 3, 3)
+        after = Snapshot("מחרתיים בבוקר", 13, 13)
+        field.snapshot = Mock(side_effect=[before, before, after, after])
+        with patch("uia_live.check_modifiers"), patch("uia_live.type_range") as send:
+            field.replace(before, 0, 3, after.text)
+            field.value.SetValue.assert_called_once_with(after.text)
+            send.assert_not_called()
+            leaves.Length = 2
+            field.snapshot = Mock(return_value=before)
+            field._selection = Mock(side_effect=ValueError)
+            with self.assertRaises(ValueError):
+                field.replace(before, 0, 3, after.text)
+            field.value.SetValue.assert_called_once()
+
+    def test_modifier_after_preflight_does_not_lose_unsent_tail(self):
+        from live_field import InputBusy, Snapshot
+        from uia_live import AccessibleField
+        field = AccessibleField.__new__(AccessibleField)
+        field.window = 42
+        old = Snapshot("מחר", 3, 3)
+        field.snapshot = Mock(return_value=old)
+        with patch("uia_live.user.GetForegroundWindow", return_value=42), \
+                patch("uia_live.user.GetAsyncKeyState", side_effect=[0]*7 + [0x8000]), \
+                patch("uia_live.user.SendInput") as send:
+            with self.assertRaises(InputBusy):
+                field.replace(old, 3, 3, " בבוקר")
             send.assert_not_called()
 
     def test_password_control_rejected_before_read(self):

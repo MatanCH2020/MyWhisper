@@ -888,7 +888,7 @@ class CloudSettingsTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
-    def run_pipeline(self, edited, destination=True, enabled=True):
+    def run_pipeline(self, edited, destination=True, enabled=True, local='local'):
         app = main.Mywishper.__new__(main.Mywishper)
         QObject.__init__(app)
         app.config = {"chatgpt_enabled": enabled, "chatgpt_model": "gpt-6-luna", "bidi_isolate": False}
@@ -900,7 +900,7 @@ class PipelineTests(unittest.TestCase):
         with patch.object(main, "foreground_is_fullscreen", return_value=False), \
              patch.object(main.corrections, "bias_terms", return_value=""), \
              patch.object(main.corrections, "english_terms", return_value=[]), \
-             patch.object(main.corrections, "apply", return_value="local") as correction, \
+             patch.object(main.corrections, "apply", return_value=local) as correction, \
              patch.object(main.clips, "add_text", return_value={}), \
              patch.object(main.history, "add") as saved, \
              patch.object(main, "paste_text") as paste, \
@@ -913,6 +913,15 @@ class PipelineTests(unittest.TestCase):
         app.text_editor.edit.assert_called_once_with("local", "gpt-6-luna")
         saved.assert_called_once_with("clean", original_text="local", edit_status="edited", edit_ms=45, edit_model="gpt-6-luna")
         paste.assert_called_once_with("clean", True, .5, destination_check=ANY)
+
+    def test_clipped_edit_keeps_full_classic_dictation_unless_shortening_requested(self):
+        text = "מחר ליד הדלת הכחולה"
+        edit = EditResult("מחר.", "edited")
+        _, saved, paste = self.run_pipeline(edit, local=text)
+        self.assertEqual(paste.call_args.args[0], text)
+        self.assertEqual(saved.call_args.kwargs["edit_status"], "incomplete")
+        _, _, paste = self.run_pipeline(edit, local=text + " תשאיר רק את המילה הראשונה")
+        self.assertEqual(paste.call_args.args[0], "מחר.")
 
     def test_fallback_pastes_local_once_and_has_original(self):
         app, saved, paste = self.run_pipeline(EditResult("local", "timeout", 2000, "gpt-6-luna"))

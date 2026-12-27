@@ -38,7 +38,7 @@ user.SendInput.restype = w.UINT
 
 def check_modifiers():
     if any(user.GetAsyncKeyState(v) & 0x8000 for v in (1, 2, 16, 17, 18, 91, 92)):
-        raise ValueError("user is interacting")
+        raise InputBusy("user is interacting")
 
 
 def type_range(text, *, deleting):
@@ -257,7 +257,11 @@ class AccessibleField:
             doc = self.text.DocumentRange
             visual = _normalize(doc.GetText(16001))
             caret = self._selection(doc, visual, value, len(value), len(value))
-            check_modifiers()
+            try:
+                check_modifiers()
+            except InputBusy:
+                # SetValue has already run. Only readback can settle this write.
+                raise ValueError("caret placement interrupted") from None
             if self.snapshot() != current:
                 raise TargetChanged("caret moved")
             caret.Select()
@@ -287,7 +291,10 @@ class AccessibleField:
         start, end = len(prefix), len(prefix) + len(middle)
         # Prefix and selection lengths reflect the document offsets even
         # where Chromium exposes a different ordering for their contents.
-        if end > len(logical) or (logical != value and any(ord(ch) > 0xffff for ch in logical)):
+        # A collapsed caret after the entire text is unambiguous, even
+        # when a supplementary character uses two UTF-16 units in the middle.
+        at_end = start == end == len(logical)
+        if end > len(logical) or (not at_end and logical != value and any(ord(ch) > 0xffff for ch in logical)):
             raise ValueError("ambiguous bidi offsets")
         return Snapshot(logical, start, end)
 
@@ -322,11 +329,27 @@ class AccessibleField:
             # Select on that clone. Build a fresh forward range from the document.
             doc = self.text.DocumentRange
             visual = _normalize(doc.GetText(16001))
-            if (self.whole_draft and visual != expected.text and start == 0
-                    and end == len(expected.text) and expected.start == expected.end == end
-                    and self._logical_value(visual) == expected.text):
+            try:
+                if (self.whole_draft and start == 0 and end == len(expected.text)
+                        and expected.start == expected.end == end
+                        and self._logical_value(visual) == expected.text):
+                    # A correction often replaces the very first word. Avoid
+                    # posting a selection followed by a second input operation
+                    # if one verified plain text leaf is the entire owned draft.
+                    leaves = self.element.FindAll(4, self._static_text)
+                    owned = (leaves.Length == 1
+                             and _normalize(leaves.GetElement(0).CurrentName) == expected.text)
+                else:
+                    owned = False
+                if not owned:
+                    sel = self._selection(doc, visual, expected.text, start, end)
+            except TargetChanged:
+                raise
+            except ValueError:
+                # No selection or input has been posted yet.
+                raise InputBusy from None
+            if owned:
                 return self._replace_owned(expected, value)
-            sel = self._selection(doc, visual, expected.text, start, end)
             sel.Select()
             # AX selection is posted to the renderer. Polling synchronously
             # immediately afterwards can return the old cached caret for a turn.
@@ -336,7 +359,13 @@ class AccessibleField:
             raise ValueError("caret changed before input")
         if user.GetForegroundWindow() != self.window:
             raise TargetChanged("focus lost")
-        type_range(value, deleting=end > start)
+        try:
+            type_range(value, deleting=end > start)
+        except InputBusy:
+            if (start, end) != (expected.start, expected.end):
+                # A selection was posted. Never treat this as an unsent append.
+                raise ValueError("interrupted selection") from None
+            raise
         pos = start + len(value)
         target = expected.text[:start] + value + expected.text[end:]
         self._wait_for(Snapshot(target, pos, pos))

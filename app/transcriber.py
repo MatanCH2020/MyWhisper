@@ -50,6 +50,21 @@ _add_cuda_dll_dirs()
 
 import numpy as np
 from faster_whisper import WhisperModel
+from faster_whisper.utils import download_model
+
+
+def cached_model(name):
+    """Probe once at startup. Never fetch weights or metadata on a hotkey."""
+    if not name:
+        return None
+    try:
+        path = name if os.path.isdir(name) else download_model(name, local_files_only=True)
+        required = ("model.bin", "config.json", "tokenizer.json")
+        if all(os.path.getsize(os.path.join(path, file)) > 0 for file in required):
+            return path
+    except (OSError, ValueError):
+        pass  # missing/incomplete cache: keep the normal download flow
+    return None
 
 
 class Transcriber:
@@ -57,6 +72,7 @@ class Transcriber:
 
     def __init__(self, config):
         self.config = config
+        self.cached_path = cached_model(config.get("model"))
         self.language = config.get("language", "he")
         self.beam_size = config.get("beam_size", 5)
         # On CPU, beam search is expensive; greedy (beam 1) is 2-3x faster for a
@@ -97,7 +113,7 @@ class Transcriber:
             log.info("Model unloaded — %s memory freed.", self.device or "device")
 
     def _load_model(self, config):
-        model_name = config["model"]
+        model_name = self.cached_path or config["model"]
         device = config.get("device", "cuda")
         compute_type = config.get("compute_type", "float16")
         if device == "cpu" and compute_type == "float16":

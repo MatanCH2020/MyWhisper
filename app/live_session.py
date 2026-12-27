@@ -11,7 +11,7 @@ from platform_support import IS_MAC
 import clips
 import corrections
 import history
-from live_audio import AudioWorker, LiveDecoder
+from live_audio import AudioWorker, LiveDecoder, truncated_prefix
 from live_field import Draft, current_field
 from live_privacy import STYLES, live_consent, preserves_literals, screen
 
@@ -35,6 +35,14 @@ class Request:
 
 def joined(parts):
     return " ".join(x.strip() for x in parts if x.strip())
+
+
+def clipped_edit(source, result):
+    # Respect explicit requests to shorten, remove or replace content.
+    return (truncated_prefix(source, result)
+            and not re.search(r"תקצר|קצר לי|תסכם|סכם לי|תמחק|רק את|במילה אחת|"
+                              r"תשאיר רק|תשנה ל|תחליף|התכוונתי|בעצם|\b(?:shorten|summari[sz]e|only)\b",
+                              source, re.I))
 
 
 def clipboard_generation():
@@ -335,6 +343,7 @@ class LiveSession(QObject):
             if not self.active:
                 return
         if (segment.reconciled and not self.live and not self.boundary
+                and not truncated_prefix(joined(self.raw), segment.reconciled)
                 and (self.retired or not self.draft.frozen)):
             result = corrections.apply(segment.reconciled)
             if not self._screen(result, final=True):
@@ -479,6 +488,7 @@ class LiveSession(QObject):
                   and request.prior == tuple(self.rendered[request.start:request.stop])
                   and request.source == joined(self.parts[request.start:request.stop])
                   and not self.held and result.text.strip() and self._screen(result.text, final=True)
+                  and not clipped_edit(request.source, result.text)
                   and preserves_literals(request.source, result.text)):
                 values = self.rendered.copy()
                 values[request.start:request.stop] = [result.text] + [""]*(request.stop-request.start-1)

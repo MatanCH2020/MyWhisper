@@ -21,6 +21,18 @@ class MixedDictationTest(unittest.TestCase):
         tr.model.transcribe.return_value = (iter([SimpleNamespace(text="אני בונה אפליקציה ל-iOS ול-Android.")]), None)
         return tr
 
+    def test_cache_probe_is_offline_and_rejects_partial_downloads(self):
+        from tempfile import TemporaryDirectory
+        from transcriber import cached_model
+        with TemporaryDirectory() as tmp, patch("transcriber.download_model", return_value=tmp) as probe:
+            for file in ("config.json", "model.bin"):
+                (Path(tmp) / file).write_bytes(b"test")
+            self.assertIsNone(cached_model("synthetic/model"))
+            probe.assert_called_once_with("synthetic/model", local_files_only=True)
+            (Path(tmp) / "tokenizer.json").write_bytes(b"test")
+            self.assertEqual(cached_model("synthetic/model"), tmp)
+            self.assertEqual(cached_model(tmp), tmp)
+
     def test_glossary_uses_one_channel_and_mixed_text_survives(self):
         tr = self.transcriber(initial_prompt="שלום.")
         text = tr.transcribe(np.ones(160, dtype=np.float32),

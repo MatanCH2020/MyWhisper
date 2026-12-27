@@ -19,6 +19,12 @@ class Segment:
     forced: bool = False
 
 
+def truncated_prefix(source, result):
+    """A shorter second pass must not clip an already decoded sentence."""
+    before, after = (re.findall(r"\w+", s.casefold()) for s in (source, result))
+    return bool(after and len(before) >= len(after) + 2 and before[:len(after)] == after)
+
+
 def without_overlap(previous, text):
     """Strip only a verified repeated boundary in deliberately overlapping windows."""
     old, new = previous.split(), text.split()
@@ -46,7 +52,7 @@ class LiveDecoder:
         self.pause = int(rate * pause)
         self.audio = np.empty(0, dtype=np.float32)
         self.offset = self.last = self.index = self.overlap = 0
-        self.previous = ""
+        self.previous = self.preview = ""
         self.reference = []
         self.reconcile = True
         self.total = 0
@@ -70,6 +76,7 @@ class LiveDecoder:
             if update.final:
                 update = Segment(update.index, update.text, True, update.end, forced=True)
             yield update
+        self.preview = ""
         self.offset = self.total
         self.audio = np.empty(0, dtype=np.float32)
         self.last = self.overlap = 0
@@ -124,6 +131,7 @@ class LiveDecoder:
                 text = self._decode(self.audio, True)
                 self.last = n
                 if text:
+                    self.preview = text
                     yield Segment(self.index, text, False, self.offset + n)
                 return
             end = cut or n
@@ -131,6 +139,18 @@ class LiveDecoder:
             text = ""
             if end > self.overlap and (not len(voiced) or voiced[-1] * step >= self.overlap):
                 text = self._decode(self.audio[:end], False)
+                # A short VAD cut can turn a sentence into its opening words.
+                # Do not promote a stale preview. Require a fresh decode of
+                # this exact window to corroborate the missing words.
+                if self.last <= end and truncated_prefix(self.preview, text):
+                    try:
+                        check = self._decode(self.audio[:end], True)
+                    except (RuntimeError, ValueError, OSError):
+                        check = ""
+                    words = re.findall(r"\w+", self.preview.casefold())
+                    if words == re.findall(r"\w+", check.casefold())[:len(words)]:
+                        text = check
+            self.preview = ""
             if text or self.last or complete:
                 # At most one bounded, full-context pass for split short clips.
                 reconciled = ""

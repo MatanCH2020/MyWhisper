@@ -335,6 +335,18 @@ class LiveAudioTests(unittest.TestCase):
         self.assertFalse(list(d.feed([speech]))[0].closed)
         self.assertTrue(list(d.feed([], True))[-1].final)
 
+    def test_clipped_final_needs_a_fresh_matching_decode_of_the_whole_window(self):
+        for check, expected in (("מחר בבוקר בתחנה ליד הבית", "מחר בבוקר בתחנה ליד הבית"),
+                                ("משפט שונה לגמרי", "מחר."), (RuntimeError(), "מחר.")):
+            model = Mock(device="cuda")
+            model.transcribe.side_effect = ["מחר בבוקר בתחנה", "מחר.", check]
+            d = LiveDecoder(model, 16000)
+            list(d.feed([np.ones(8000, dtype="float32")]))
+            final, = d.feed([np.ones(4000, dtype="float32")], final=True)
+            self.assertEqual(final.text, expected)
+            self.assertTrue(final.final)
+            self.assertEqual(len(model.transcribe.call_args.args[0]), 12000)
+
     def test_early_words_then_pause(self):
         model = Mock()
         model.transcribe.return_value = "שלום"
@@ -882,6 +894,22 @@ class SessionTests(unittest.TestCase):
         self.field.replace.assert_called_once()
         self.history.assert_called_once_with("שלום עולם שוב")
         self.app.ui.copy_to_clipboard.assert_not_called()
+
+    def test_short_reconciliation_does_not_erase_second_sentence(self):
+        s = self.start()
+        s._decoded(Segment(0, "מחר", True, 300))
+        s._decoded(Segment(1, "נפגש ליד תחנת הרכבת", True, 500, True, "מחר."))
+        self.assertEqual(self.field.value.text, "קיים מחר נפגש ליד תחנת הרכבת")
+        self.history.assert_called_once_with("מחר נפגש ליד תחנת הרכבת")
+
+    def test_truncated_cloud_prefix_does_not_erase_local_words(self):
+        self.enable(live=False)
+        s = self.start()
+        text = "מחר נפגש ליד תחנת הרכבת"
+        s._decoded(Segment(0, text, True, 500, True))
+        s._edited(s.ticket, EditResult("מחר.", "edited"))
+        self.assertEqual(self.field.value.text, "קיים " + text)
+        self.history.assert_called_once_with(text)
 
     def test_partial_ack_after_stop(self):
         session = self.start()
