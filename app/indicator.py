@@ -32,6 +32,7 @@ class RecordingIndicator(QWidget):
     PROCESSING = {"transcribing": "מתמלל במחשב", "polishing": "עורך בענן"}
     RESULTS = {
         "done": "ההכתבה הסתיימה", "copied": "התמלול הועתק ללוח",
+        "edited_history": "השכתוב נשמר בהיסטוריה",
         "remainder": "המשך ההכתבה הועתק ללוח", "history": "התמלול זמין בהיסטוריה",
         "cancelled": "ההקלטה בוטלה", "empty": "לא זוהה דיבור", "silent": "אין קול מהמיקרופון",
         "blocked": "ההכתבה נחסמה להגנת הפרטיות", "error": "התמלול לא הושלם",

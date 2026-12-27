@@ -604,6 +604,58 @@ class SessionTests(unittest.TestCase):
         self.history.assert_called_once()
         self.app.ui.set_overlay_state.assert_called_once_with("polishing")
 
+    def test_ack_timeout_keeps_authorized_rewrite_in_history_only(self):
+        self.enable(False)
+        s = self.start()
+        s._decoded(Segment(0, "אה", False, 10))
+        with patch.object(self.field, "replace", side_effect=TimeoutError) as send:
+            s._decoded(Segment(0, "A בדיקה", False, 20))
+            s.draft.deadline = 1
+            s.tick()
+            self.assertEqual(s.draft.reason, "ack_timeout")
+            s.stop([], False)
+            s._decoded(Segment(0, "בדיקה אחת שתיים", True, 30, True))
+            self.assertEqual(s.ticket.source, "בדיקה אחת שתיים")
+            s._edited(s.ticket, EditResult("בדיקה אחת, שתיים.", "edited"))
+            send.assert_called_once()
+        self.assertEqual(self.field.value.text, "קיים אה")
+        self.history.assert_called_once_with("בדיקה אחת, שתיים.", original_text="בדיקה אחת שתיים",
+                                             edit_status="edited")
+        self.app.ui.copy_to_clipboard.assert_not_called()
+        self.app.ui.feedback.assert_called_with("edited_history")
+
+    def test_ack_expiry_while_reply_waits_cannot_replay_or_rewrite_field(self):
+        self.enable(False)
+        s = self.start()
+        s.stop([], False)
+        with patch.object(self.field, "replace", side_effect=TimeoutError) as send:
+            s._decoded(Segment(0, "בדיקה", True, 20, True))
+            s._edited(s.ticket, EditResult("בדיקה.", "edited"))
+            self.assertTrue(s.pending_edit)
+            s.draft.deadline = 1
+            s.tick()
+            self.assertFalse(s.active)
+            send.assert_called_once()
+        self.history.assert_called_once_with("בדיקה.", original_text="בדיקה", edit_status="edited")
+        self.app.ui.copy_to_clipboard.assert_not_called()
+
+    def test_ack_expiry_does_not_authorize_cloud_or_allow_changed_targets(self):
+        for use_cloud in (True, False):
+            if use_cloud:
+                self.enable(False)
+            else:
+                self.app.config["chatgpt_enabled"] = False
+            self.guard = Guard()
+            s = self.start()
+            s.draft.detach("ack_timeout")
+            if use_cloud:
+                self.guard.ok = False
+            s.stop([], False)
+            s._decoded(Segment(0, "בדיקה", True, 20, True))
+            self.assertIsNone(s.ticket)
+            self.assertFalse(s.active)
+        self.app.ui.copy_to_clipboard.assert_not_called()
+
     def test_lost_target_stops_waiting_for_cloud_immediately(self):
         self.enable(False)
         s = self.start()

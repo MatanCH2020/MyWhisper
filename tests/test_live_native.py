@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from live_field import Draft
@@ -51,6 +51,74 @@ class WinEditTest(unittest.TestCase):
                 patch("uia_live.type_range") as send:
             with self.assertRaises(InputBusy):
                 field.replace(Snapshot("", 0, 0), 0, 0, "בדיקה")
+            send.assert_not_called()
+
+    def test_prosemirror_reads_the_logical_leaf_for_a_mixed_rtl_draft(self):
+        from live_field import Snapshot
+        from uia_live import AccessibleField
+        logical = "\u2066A\u2069 בדיקה"
+        visual = "\u2069 בדיקהA\u2066"
+        field = AccessibleField.__new__(AccessibleField)
+        field.chrome = field.whole_draft = True
+        field._check = Mock()
+        field._static_text = Mock()
+        field.element = Mock()
+        leaf = SimpleNamespace(CurrentName=logical)
+        leaves = field.element.FindAll.return_value
+        leaves.Length = 1
+        leaves.GetElement.return_value = leaf
+        field.text = Mock()
+        field.value = SimpleNamespace(CurrentValue=visual)
+        doc = field.text.DocumentRange
+        doc.GetText.return_value = doc.Clone.return_value.GetText.return_value = visual
+        ranges = field.text.GetSelection.return_value
+        ranges.Length = 1
+        ranges.GetElement.return_value.GetText.return_value = ""
+        self.assertEqual(field.snapshot(), Snapshot(logical, 9, 9))
+        leaf.CurrentName = "B בדיקה"
+        with self.assertRaises(ValueError):
+            field.snapshot()
+        leaves.Length = 2
+        self.assertEqual(field.snapshot().text, visual)
+
+    def test_rtl_range_endpoints_for_a_preexisting_prefix(self):
+        from uia_live import AccessibleField
+        logical = "קיים \u2066A\u2069 בדיקה"
+        visual = "\u2069 בדיקהAקיים \u2066"
+        endpoint = AccessibleField._endpoint
+        self.assertEqual(endpoint(visual, logical, 5), 13)
+        self.assertEqual(endpoint(visual, logical, len(logical)), 7)
+        with self.assertRaises(ValueError):
+            endpoint("אאA", "Aאא", 0)
+        with self.assertRaises(ValueError):
+            endpoint("אאA", "אAא", 1)
+
+    def test_value_replacement_only_for_a_fully_owned_reordered_draft(self):
+        from live_field import Snapshot, TargetChanged
+        from uia_live import AccessibleField
+        logical, visual = "A בדיקה", " בדיקהA"
+        field = AccessibleField.__new__(AccessibleField)
+        field.whole_draft = True
+        field.text = Mock()
+        field.text.DocumentRange.GetText.return_value = visual
+        field._logical_value = Mock(return_value=logical)
+        field.value = Mock()
+        old = Snapshot(logical, 7, 7)
+        field.snapshot = Mock(side_effect=[old, Snapshot("ידני", 4, 4)])
+        with patch("uia_live.check_modifiers"), patch("uia_live.type_range") as send:
+            with self.assertRaises(TargetChanged):
+                field.replace(old, 0, 7, "בדיקה")
+            field.value.SetValue.assert_not_called()
+            send.assert_not_called()
+            field.snapshot = Mock(side_effect=[old, old, Snapshot("בדיקה", 5, 5),
+                                               Snapshot("בדיקה", 5, 5)])
+            field.replace(old, 0, 7, "בדיקה")
+            field.value.SetValue.assert_called_once_with("בדיקה")
+            field.snapshot = Mock(return_value=old)
+            field._selection = Mock(side_effect=ValueError)
+            with self.assertRaises(ValueError):
+                field.replace(old, 2, 7, "אחר")
+            field.value.SetValue.assert_called_once()
             send.assert_not_called()
 
     def test_password_control_rejected_before_read(self):

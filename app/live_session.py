@@ -181,16 +181,27 @@ class LiveSession(QObject):
         except Exception:
             self._fail("לא ניתן להמשיך בתמלול החי.")
 
+    def _history_only(self):
+        # The user's dictation is still available even if a field never
+        # acknowledged a write. Never reattach or infer a clipboard remainder.
+        return (self.draft.detached and self.draft.reason == "ack_timeout"
+                and not self.background and self.guard.unchanged())
+
+    def _same_revision(self, request):
+        # Detaching freezes the range and advances its revision exactly once.
+        # An answer crossing only that boundary is usable for history alone.
+        return (request.revision == self.draft.revision
+                or (self._history_only() and request.revision + 1 == self.draft.revision))
+
     def _poll_target(self):
         self.draft.poll()
-        if self.draft.detached and not self.copy_only:
-            # No safe range for a late rewrite. Keep the verified draft and
-            # continue local recognition for history without blocking hotkeys.
+        if self.draft.detached and not self.copy_only and not self._history_only():
+            # A real destination change still cancels outstanding work.
             self._cancel_request()
             self.permitted = False
         if self.draft.revision != self.last_revision:
             self.last_revision = self.draft.revision
-            if self.ticket and self.ticket.revision != self.last_revision:
+            if self.ticket and not self._same_revision(self.ticket):
                 self._cancel_request()
             if not self.draft.detached and not self.draft.selecting:
                 self.boundary = self.samples
@@ -393,7 +404,7 @@ class LiveSession(QObject):
 
     def _enqueue(self, start, stop):
         start = max(self.edit_floor, start)
-        if start >= stop or (self.draft.detached and not self.copy_only):
+        if start >= stop or (self.draft.detached and not self.copy_only and not self._history_only()):
             return
         if self.ticket:
             if (self.ticket.start == start and self.ticket.source == joined(self.parts[start:stop])
@@ -463,7 +474,7 @@ class LiveSession(QObject):
                 self.app._set_chatgpt_enabled(False)
                 self.sync_mode()
                 self.app._dictation_notice("MyWhisper", "העריכה בענן נעצרה. התמלול ממשיך במחשב.")
-            elif (result.status in ("edited", "unchanged") and self.draft.revision == request.revision
+            elif (result.status in ("edited", "unchanged") and self._same_revision(request)
                   and request.profile == self.profile and not self.draft.paused
                   and request.prior == tuple(self.rendered[request.start:request.stop])
                   and request.source == joined(self.parts[request.start:request.stop])
@@ -522,7 +533,7 @@ class LiveSession(QObject):
             draft = self.draft
             if self.copy_only:
                 copy = text
-            elif draft.detached and draft.written and not draft.uncertain:
+            elif draft.detached and draft.reason != "ack_timeout" and draft.written and not draft.uncertain:
                 copy = draft.pending
             else:
                 copy = ""
@@ -534,8 +545,9 @@ class LiveSession(QObject):
             elif saved is False:
                 self.app.ui.feedback("save_error")
             elif draft.detached or draft.paused or draft.uncertain:
-                self.app.ui.feedback("history")
-                self.app._dictation_notice("MyWhisper", "התמלול זמין בהיסטוריה. הלוח לא השתנה.")
+                self.app.ui.feedback("edited_history" if original != text else "history")
+                self.app._dictation_notice("MyWhisper", "השכתוב נשמר בהיסטוריה. הלוח לא השתנה."
+                                           if original != text else "התמלול זמין בהיסטוריה. הלוח לא השתנה.")
             else:
                 self.app.ui.feedback("local" if self.cloud_warning else "done")
         elif not self.background:

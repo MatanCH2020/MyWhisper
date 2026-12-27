@@ -1,4 +1,5 @@
 """Windows focused text editor. Never click, refocus, paste or submit a form."""
+from collections import Counter
 import os
 import time
 from functools import lru_cache, wraps
@@ -113,6 +114,8 @@ class AccessibleField:
         self.identity = _rid(e)
         self.chrome = e.CurrentFrameworkId == "Chrome"
         self.whole_draft = self.chrome and "ProseMirror" in e.CurrentClassName.split()
+        self._static_text = (self.api.CreatePropertyCondition(
+            ui.UIA_ControlTypePropertyId, ui.UIA_TextControlTypeId) if self.whole_draft else None)
         self.document = None
         self.frame = None
         # Electron may reuse the renderer HWND for many conversations.
@@ -172,6 +175,94 @@ class AccessibleField:
         if self.frame and self.frame.CurrentIsOffscreen:
             raise ValueError("thread temporarily unavailable")
 
+    def _logical_value(self, visual):
+        """Chromium AX can expose inline boxes in visual rather than DOM order.
+
+        Only the single text leaf of the bound ProseMirror editor is an
+        independent source of logical order. Do not concatenate rich content,
+        strip directional marks, or infer the intended text from a pending write.
+        """
+        if not (self.whole_draft and visual and any("\u0590" <= ch <= "\u08ff" for ch in visual)):
+            return visual
+        leaves = self.element.FindAll(4, self._static_text)  # TreeScope_Descendants
+        if leaves.Length != 1:
+            return visual
+        leaf = leaves.GetElement(0)
+        logical = _normalize(leaf.CurrentName)
+        if logical == visual:
+            return visual
+        # Reject incomplete trees and races. The exact ordered logical text
+        # still has to match the expected snapshot before any edit is allowed.
+        if (len(logical) != len(visual) or Counter(logical) != Counter(visual)
+                or _normalize(self.value.CurrentValue) != visual
+                or _normalize(leaf.CurrentName) != logical):
+            raise ValueError("inconsistent text leaf")
+        return logical
+
+    @staticmethod
+    def _endpoint(visual, logical, offset):
+        """Locate the end of a unique run in the AX inline boxes.
+
+        Chromium selects in visual box order, but reports selection offsets
+        in document order. A candidate is never proof: read back the full
+        logical selection before permitting input.
+        """
+        if visual == logical:
+            return offset
+        for width in range(1, min(64, offset) + 1):
+            run = logical[offset-width:offset]
+            pos = visual.find(run)
+            if pos < 0:
+                break
+            if visual.rfind(run) == pos:
+                return pos + width
+        raise ValueError("ambiguous inline box")
+
+    def _selection(self, doc, visual, expected, start, end):
+        if visual != expected and self._logical_value(visual) != expected:
+            raise TargetChanged("text changed before selection")
+        a, b = sorted(self._endpoint(visual, expected, pos) for pos in (start, end))
+        sel = doc.Clone()
+        if not (a == 0 and b == len(visual)):
+            sel.MoveEndpointByRange(1, sel, 0)
+            sel.MoveEndpointByUnit(1, 0, b)
+            sel.MoveEndpointByUnit(0, 0, a)
+        if _normalize(sel.GetText(-1)) != visual[a:b]:
+            raise ValueError("range units do not match")
+        return sel
+
+    def _replace_owned(self, expected, value):
+        # Selecting the entire visually reordered range can select only a
+        # single character. ValuePattern is safe here only because the entire
+        # plain draft belongs to this recording. Never include a user prefix.
+        check_modifiers()
+        if self.snapshot() != expected:
+            raise TargetChanged("draft changed")
+        self.value.SetValue(value)
+        until = time.monotonic() + .25
+        while True:
+            try:
+                current = self.snapshot()
+            except (TargetChanged, SecureInput):
+                raise
+            except ValueError:
+                # The value and static text leaf can refresh on separate ticks.
+                current = None
+            if current and current.text == value:
+                break
+            if (current and current != expected) or time.monotonic() >= until:
+                raise ValueError("value not confirmed")
+            time.sleep(.01)
+        if current == Snapshot(value, 0, 0) and value:
+            doc = self.text.DocumentRange
+            visual = _normalize(doc.GetText(16001))
+            caret = self._selection(doc, visual, value, len(value), len(value))
+            check_modifiers()
+            if self.snapshot() != current:
+                raise TargetChanged("caret moved")
+            caret.Select()
+        self._wait_for(Snapshot(value, len(value), len(value)))
+
     @_checked
     def snapshot(self):
         self._check()
@@ -192,7 +283,13 @@ class AccessibleField:
         if self.chrome and value.endswith("\n") and len(prefix + middle) < len(value):
             # Chromium may expose the terminal break of a paragraph.
             value = value[:-1]
-        return Snapshot(value, len(prefix), len(prefix) + len(middle))
+        logical = self._logical_value(value)
+        start, end = len(prefix), len(prefix) + len(middle)
+        # Prefix and selection lengths reflect the document offsets even
+        # where Chromium exposes a different ordering for their contents.
+        if end > len(logical) or (logical != value and any(ord(ch) > 0xffff for ch in logical)):
+            raise ValueError("ambiguous bidi offsets")
+        return Snapshot(logical, start, end)
 
     def _wait_for(self, expected, *, selection=False):
         until = time.monotonic() + .21
@@ -223,13 +320,13 @@ class AccessibleField:
         if (start, end) != (expected.start, expected.end):
             # Chromium can report a correct range on a cloned caret but ignore
             # Select on that clone. Build a fresh forward range from the document.
-            sel = self.text.DocumentRange.Clone()
-            if not (start == 0 and end == len(expected.text)):
-                sel.MoveEndpointByRange(1, sel, 0)
-                sel.MoveEndpointByUnit(1, 0, end)
-                sel.MoveEndpointByUnit(0, 0, start)
-            if _normalize(sel.GetText(-1)) != expected.text[start:end]:
-                raise ValueError("range units do not match")
+            doc = self.text.DocumentRange
+            visual = _normalize(doc.GetText(16001))
+            if (self.whole_draft and visual != expected.text and start == 0
+                    and end == len(expected.text) and expected.start == expected.end == end
+                    and self._logical_value(visual) == expected.text):
+                return self._replace_owned(expected, value)
+            sel = self._selection(doc, visual, expected.text, start, end)
             sel.Select()
             # AX selection is posted to the renderer. Polling synchronously
             # immediately afterwards can return the old cached caret for a turn.
