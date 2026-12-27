@@ -52,6 +52,10 @@ def spaced(text, pos, value):
     return value
 
 
+class InputBusy(ValueError):
+    """No input or selection was sent. Retry only at the identical caret."""
+
+
 class TargetChanged(ValueError):
     """Positive evidence of a different editor, not a transient read error."""
 
@@ -66,7 +70,7 @@ class Draft:
         self.revision = self.updates = 0
         self.spans = []
         self.written = self.frozen = self.pending = self.visible = ""
-        self.deadline = self.inflight = None
+        self.deadline = self.inflight = self.busy_until = None
         self.insert_only = bool(getattr(field, "insert_only", False))
         self.expected = self.read()
         self.anchor = self.expected.start if self.expected else 0
@@ -105,7 +109,7 @@ class Draft:
 
     def _pause(self):
         if not self.detached and self.deadline is None:
-            self.deadline = time.monotonic() + .65
+            self.deadline = time.monotonic() + (1.5 if self.inflight else .65)
 
     def _ack(self, snap):
         _, value, text = self.inflight
@@ -138,6 +142,9 @@ class Draft:
             return
         if self.inflight and snap == self.inflight[0]:
             self._ack(snap)
+            return
+        if self.busy_until is not None and time.monotonic() >= self.busy_until:
+            self.detach("input_busy")
             return
         if self.deadline is not None and time.monotonic() >= self.deadline:
             self.detach("ack_timeout" if self.inflight else "read_timeout")
@@ -175,18 +182,29 @@ class Draft:
         self.expected = snap
         self.anchor = snap.start
 
+    def _defer_input(self):
+        # The first read may work while a second preflight read or Ctrl+Space
+        # temporarily blocks input. Never restart the budget on each good read.
+        if not self.detached:
+            if self.busy_until is None:
+                self.busy_until = time.monotonic() + 1.5
+            self.deadline = self.busy_until
+        return False
+
     def _send(self, start, end, value):
         old = self.expected
         if not self.guard.unchanged() or self.read() != old or self.detached or not self.guard.unchanged():
-            self._pause()
-            return False
+            return self._defer_input()
         try:
             self.field.replace(old, start, end, value)
+        except InputBusy:
+            return self._defer_input()
         except (TargetChanged, SecureInput):
             self.detach()
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError):
             # Even an exception can follow a successful input operation.
             pass
+        self.busy_until = None
         return True
 
     def update(self, text):
@@ -208,6 +226,7 @@ class Draft:
         around = self.expected.text[:self.anchor] + self.expected.text[right:]
         value = spaced(around, self.anchor, self.display(suffix))
         if value == self.visible:
+            self.busy_until = None
             self.written = text
             return
         lo, _, _ = difference(self.visible, value)

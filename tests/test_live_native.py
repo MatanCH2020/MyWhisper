@@ -43,6 +43,16 @@ class WinEditTest(unittest.TestCase):
         draft.cancel()
         self.assertEqual(editor.snapshot().text, "קיים ")
 
+    def test_uia_held_ctrl_is_not_an_unacknowledged_write(self):
+        from live_field import InputBusy, Snapshot
+        from uia_live import AccessibleField
+        field = AccessibleField.__new__(AccessibleField)
+        with patch("uia_live.check_modifiers", side_effect=ValueError), \
+                patch("uia_live.type_range") as send:
+            with self.assertRaises(InputBusy):
+                field.replace(Snapshot("", 0, 0), 0, 0, "בדיקה")
+            send.assert_not_called()
+
     def test_password_control_rejected_before_read(self):
         from win_live import WinField
         with self.assertRaises(ValueError):

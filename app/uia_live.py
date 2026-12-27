@@ -2,7 +2,7 @@
 import os
 import time
 from functools import lru_cache, wraps
-from live_field import Snapshot, SecureInput, TargetChanged
+from live_field import InputBusy, Snapshot, SecureInput, TargetChanged
 
 import ctypes as c
 from ctypes import wintypes as w
@@ -208,10 +208,18 @@ class AccessibleField:
 
     @_checked
     def replace(self, expected, start, end, value):
-        check_modifiers()
-        if (not 0 <= start <= end <= len(expected.text) or self.snapshot() != expected
+        if (not 0 <= start <= end <= len(expected.text)
                 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
             raise ValueError("unsafe range")
+        try:
+            check_modifiers()
+            if self.snapshot() != expected:
+                raise TargetChanged("editor changed before selection")
+        except (TargetChanged, SecureInput):
+            raise
+        except ValueError:
+            # Safe only before changing selection or sending any key.
+            raise InputBusy from None
         if (start, end) != (expected.start, expected.end):
             # Chromium can report a correct range on a cloned caret but ignore
             # Select on that clone. Build a fresh forward range from the document.

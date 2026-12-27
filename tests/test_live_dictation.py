@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from PySide6.QtWidgets import QApplication
 from live_audio import LiveDecoder, AudioWorker, Segment, without_overlap
-from live_field import Draft, Snapshot, index, utf16
+from live_field import Draft, InputBusy, Snapshot, index, utf16
 from live_privacy import screen, account_binding, live_consent
 from live_session import LiveSession
 from typing import NamedTuple
@@ -278,6 +278,29 @@ class DictationIntegration(unittest.TestCase):
         self.assertEqual(app._state, main.State.IDLE)
         self.assertEqual(field.value.text, "התחלה שלום.")
         history.assert_called_once_with("שלום.")
+
+        # A third press during final editing starts recording immediately.
+        app.chatgpt = SimpleNamespace(enabled=True, generation=1, lock=threading.RLock(),
+                                      data={"active": "test"})
+        app.text_editor = Mock()
+        app.config.update(chatgpt_enabled=True, chatgpt_model="synthetic")
+        app.toggle()
+        previous = app._live
+        app.toggle()
+        with patch("live_session.threading.Thread"):
+            previous._decoded(Segment(0, "ראשון", True, 800, True))
+        ticket = previous.ticket
+        self.assertIsNotNone(ticket)
+        app.toggle()
+        self.assertTrue(ticket.cancelled.is_set())
+        self.assertEqual(app._state, main.State.RECORDING)
+        current = app._live
+        current._decoded(Segment(0, "שני", False, 120))
+        previous._edited(ticket, EditResult("לא רלוונטי", "edited"))
+        self.assertIs(app._live, current)
+        self.assertEqual(field.value.text, "התחלה שלום. ראשון שני")
+        app.cancel_recording()
+        self.assertEqual(field.value.text, "התחלה שלום. ראשון")
         paste.assert_not_called()
         with patch("live_session.current_field", side_effect=main.SecureInput):
             app.toggle()
@@ -529,6 +552,111 @@ class SessionTests(unittest.TestCase):
         s.stop([], False)
         s._decoded(Segment(1, "המשך", True, 20, True))
         self.history.assert_called_once_with("דני המשך")
+
+    def test_stop_key_still_down_retries_only_unsent_latest_value(self):
+        s = self.start()
+        with patch.object(self.field, "replace", side_effect=InputBusy):
+            s._decoded(Segment(0, "בוקר", False, 10))
+            self.assertIsNone(s.draft.inflight)
+            until = s.draft.deadline
+            s.stop([], False)
+            s._decoded(Segment(0, "בוקר טוב", True, 20, True))
+            self.assertEqual(until, s.draft.deadline)
+            self.assertTrue(s.active)
+        s.tick()
+        self.assertEqual(self.field.value.text, "קיים בוקר טוב")
+        self.assertEqual(self.field.writes, 1)
+        self.assertFalse(s.active)
+
+    def test_held_modifier_wait_has_a_deadline_and_checks_range(self):
+        for move in (True, False):
+            self.field = Field("קיים")
+            s = self.start()
+            with patch.object(self.field, "replace", side_effect=InputBusy):
+                s.stop([], False)
+                s._decoded(Segment(0, "מחר", True, 20, True))
+            if move:
+                self.field.move("עריכה", 0)
+            else:
+                s.draft.busy_until = 1
+            s.tick()
+            self.assertEqual(self.field.writes, 0)
+            self.assertFalse(s.active)
+            self.assertEqual(s.draft.reason, "range_changed" if move else "input_busy")
+
+    def test_rewrite_waits_for_exact_readback_and_applies_once(self):
+        self.enable(False)
+        s = self.start()
+        s.stop([], False)
+        with patch.object(self.field, "replace", side_effect=TimeoutError) as send:
+            s._decoded(Segment(0, "בוקר", True, 20, True))
+            request = s.ticket
+            s._edited(request, EditResult("בוקר טוב.", "edited"))
+            s.tick()
+            self.assertTrue(s.active)
+            self.assertIsNotNone(s.pending_edit)
+            send.assert_called_once()
+        self.field.move("קיים בוקר", len("קיים בוקר"))
+        s.tick()
+        self.assertFalse(s.active)
+        self.assertEqual(self.field.value.text, "קיים בוקר טוב.")
+        self.assertEqual(self.field.writes, 1)
+        self.history.assert_called_once()
+        self.app.ui.set_overlay_state.assert_called_once_with("polishing")
+
+    def test_lost_target_stops_waiting_for_cloud_immediately(self):
+        self.enable(False)
+        s = self.start()
+        s.stop([], False)
+        s._decoded(Segment(0, "שמור", True, 20, True))
+        request = s.ticket
+        self.guard.ok = False
+        s.tick()
+        self.assertFalse(s.active)
+        self.assertTrue(request.cancelled.is_set())
+        s._edited(request, EditResult("מאוחר", "edited"))
+        self.history.assert_called_once_with("שמור")
+        self.app.ui.feedback.assert_called_with("history")
+
+    def test_final_timeout_shows_local_and_never_reopens_session(self):
+        self.enable(False)
+        s = self.start()
+        s.stop([], False)
+        with patch("live_session.time.monotonic", return_value=100):
+            s._decoded(Segment(0, "בדיקה", True, 20, True))
+            self.assertEqual(s.final_deadline, 108)
+            request = s.ticket
+            s._decoded(Segment(0, "כפול", True, 20, True))
+        with patch("live_session.time.monotonic", return_value=109):
+            s.tick()
+        s._edited(request, EditResult("מאוחר", "edited"))
+        self.assertEqual(self.field.writes, 1)
+        self.app.ui.feedback.assert_called_with("local")
+        self.history.assert_called_once_with("בדיקה")
+
+    def test_retired_decoder_cannot_stop_or_write_into_next_session(self):
+        for final in (None, Segment(0, "קודם מלא", True, 40, True)):
+            self.guard = Guard()
+            self.field = Field()
+            old = self.start()
+            old._decoded(Segment(0, "קודם", False, 10))
+            old.stop([], False)
+            self.assertTrue(old.start_next())
+            self.assertFalse(self.guard.ok)
+            self.guard = Guard()
+            new = self.start()
+            new._decoded(Segment(0, "חדש", False, 20))
+            old._decoded(final)
+            self.assertFalse(old.active)
+            self.assertTrue(new.active)
+            self.assertIsNone(self.app._finishing_live)
+            self.assertIs(self.app._live, new)
+            self.app.cancel_recording.assert_not_called()
+            self.app._finish_transcription.assert_not_called()
+            self.app.ui.copy_to_clipboard.assert_not_called()
+            self.assertEqual(self.field.value.text, "קודם חדש")
+            new.cancel()
+        self.history.assert_called_once_with("קודם מלא")
 
     def test_one_total_wait_and_late_answer_is_ignored(self):
         self.enable()

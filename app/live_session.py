@@ -16,6 +16,7 @@ from live_field import Draft, current_field
 from live_privacy import STYLES, live_consent, preserves_literals, screen
 
 log = logging.getLogger("live")
+FINAL_EDIT_SECONDS = 8
 _RETROACTIVE = re.compile(r"(?:בעצם|סליחה|התכוונתי|תיקון|במקום|תנסח|נסח|תכתוב|תכתוב מחדש|"
                           r"תערוך|תקצר|תוסיף|תשנה|תרגם|תתקן|תמחק|תחליף|כל ההודעה|כל הטקסט)")
 
@@ -72,6 +73,9 @@ class LiveSession(QObject):
         self.parts, self.raw, self.rendered = [], [], []
         self.closed = self.rewrite_start = 0
         self.cloud_warning = False
+        self.pending_edit = None
+        self.retired = False
+        self.polishing = False
         self.final_deadline = None
         self.samples = self.boundary = 0
         self.last_revision = self.draft.revision
@@ -107,7 +111,7 @@ class LiveSession(QObject):
         return bool(self.identity and self.permitted and live_consent(self.config, self.identity[1]))
 
     def _cancel_request(self):
-        self.waiting = None
+        self.waiting = self.pending_edit = None
         if self.ticket:
             self.ticket.cancelled.set()
             self.ticket = None
@@ -146,7 +150,7 @@ class LiveSession(QObject):
         self._status()
 
     def tick(self):
-        if not self.active:
+        if not self.active or self.retired:
             return
         try:
             if not self.background and hasattr(self.app, "_sync_fullscreen"):
@@ -164,18 +168,30 @@ class LiveSession(QObject):
                 if retry and not self.held and not self.draft.paused:
                     self._render()
                 self._status()
+                if self.pending_edit and not self.draft.paused:
+                    pending, self.pending_edit = self.pending_edit, None
+                    self._edited(*pending)
+                    return
             if self.final_deadline and self.ticket and time.monotonic() >= self.final_deadline:
+                self.cloud_warning = True
                 self._cancel_request()
                 self.app._dictation_notice("MyWhisper", "השכתוב התעכב. נשמר הנוסח הזמין.")
-            if self.final and not self.ticket:
+            if self.final and self.active:
                 self._settle()
         except Exception:
             self._fail("לא ניתן להמשיך בתמלול החי.")
 
     def _poll_target(self):
         self.draft.poll()
+        if self.draft.detached and not self.copy_only:
+            # No safe range for a late rewrite. Keep the verified draft and
+            # continue local recognition for history without blocking hotkeys.
+            self._cancel_request()
+            self.permitted = False
         if self.draft.revision != self.last_revision:
             self.last_revision = self.draft.revision
+            if self.ticket and self.ticket.revision != self.last_revision:
+                self._cancel_request()
             if not self.draft.detached and not self.draft.selecting:
                 self.boundary = self.samples
                 if self.boundary and not self.stopping:
@@ -197,6 +213,33 @@ class LiveSession(QObject):
         self.samples += len(tail)
         self.worker.submit([tail] if len(tail) else [], True)
 
+    def start_next(self):
+        """Release a stopped session without letting a late callback own the new one."""
+        if not self.stopping or not self.active or self.background:
+            return False
+        if not self.final and getattr(self.app, "_finishing_live", None) is not None:
+            return False
+        self._cancel_request()
+        if self.final:
+            # The final local result is already available. Do not write again
+            # on behalf of the old session once the next capture is requested.
+            if self.draft.paused or self.draft.insert_only:
+                self.draft.detach("next_recording")
+            self._finish()
+            return not self.active
+        # A final local decode may still contain words not seen in previews.
+        # Retain its worker until it can save history, with no field or UI rights.
+        self.draft.detach("next_recording")
+        self.suspend()
+        self.retired = True
+        self.timer.stop()
+        self.app._finishing_live = self
+        self.app._live = None
+        self.guard.close()
+        self.app._destination_guard = None
+        self.app._dictation_notice("MyWhisper", "התמלול הקודם יושלם בהיסטוריה.")
+        return True
+
     def cancel(self):
         if not self.active:
             return
@@ -209,17 +252,23 @@ class LiveSession(QObject):
         self.timer.stop()
         self.worker.cancel()
         self._cancel_request()
-        self.app.ui.live_confirmation(None)
+        if not self.retired:
+            self.app.ui.live_confirmation(None)
         log.info("Live end reason=%s verified_updates=%d",
                  self.draft.reason or ("finished" if self.final else "cancelled"), self.draft.updates)
         if hasattr(self.draft.field, "close"):
             self.draft.field.close()
-        self.app._live = None
+        if self.retired:
+            self.app._finishing_live = None
+        else:
+            self.app._live = None
 
     def _fail(self, reason, outcome="error"):
         if not self.active:
             return
         self.cancel()
+        if self.retired:
+            return
         if self.app.recorder.recording:
             self.app.cancel_recording()
         else:
@@ -240,7 +289,7 @@ class LiveSession(QObject):
         return not self.held
 
     def _decoded(self, segment):
-        if not self.active:
+        if not self.active or self.final:
             return
         if segment is None:
             self._fail("התמלול החי נכשל. אפשר לנסות שוב או לכבות אותו בהגדרות.")
@@ -252,7 +301,8 @@ class LiveSession(QObject):
             self._fail("לא ניתן להשלים את ההכתבה.")
 
     def _accept(self, segment):
-        self.sync_mode()
+        if not self.retired:
+            self.sync_mode()
         if not self.background:
             self._poll_target()
         i = segment.index
@@ -265,7 +315,7 @@ class LiveSession(QObject):
         self.final = segment.final
         if self.final:
             # One total wait even when an earlier request and a queued rewrite overlap.
-            self.final_deadline = time.monotonic() + 20
+            self.final_deadline = time.monotonic() + FINAL_EDIT_SECONDS
         if not self._screen(joined(self.raw), joined(self.parts), joined(self.rendered),
                             segment.reconciled, final=self.final):
             return
@@ -273,7 +323,8 @@ class LiveSession(QObject):
             self.app._sync_fullscreen()
             if not self.active:
                 return
-        if segment.reconciled and not self.live and not self.draft.frozen and not self.boundary:
+        if (segment.reconciled and not self.live and not self.boundary
+                and (self.retired or not self.draft.frozen)):
             result = corrections.apply(segment.reconciled)
             if not self._screen(result, final=True):
                 return
@@ -342,7 +393,7 @@ class LiveSession(QObject):
 
     def _enqueue(self, start, stop):
         start = max(self.edit_floor, start)
-        if start >= stop:
+        if start >= stop or (self.draft.detached and not self.copy_only):
             return
         if self.ticket:
             if (self.ticket.start == start and self.ticket.source == joined(self.parts[start:stop])
@@ -372,13 +423,14 @@ class LiveSession(QObject):
         threading.Thread(target=work, name="LiveRewrite", daemon=True).start()
 
     def _edited(self, request, result):
-        if not self.active or request is not self.ticket:
+        if not self.active or request is None or request is not self.ticket:
             return
         if not self.background and hasattr(self.app, "_sync_fullscreen"):
             self.app._sync_fullscreen()
             if not self.active or request is not self.ticket:
                 return
         if self.final_deadline and time.monotonic() >= self.final_deadline:
+            self.cloud_warning = True
             self._cancel_request()
             self.app._dictation_notice("MyWhisper", "השכתוב התעכב. נשמר הנוסח הזמין.")
             self._settle()
@@ -387,14 +439,26 @@ class LiveSession(QObject):
         if self.ticket is not request:
             self._settle()
             return
-        self.ticket = None
+        retry = self.draft.paused
         self._poll_target()
+        if retry and not self.draft.paused and not self.held and not self.draft.detached:
+            self._render()
+        if self.ticket is not request:
+            self._settle()
+            return
+        if self.draft.deadline is not None and result and result.status in ("edited", "unchanged"):
+            # A successful cloud result can beat the editor's acknowledgement.
+            # Recheck every ownership condition when the exact range is readable.
+            self.pending_edit = request, result
+            return
+        self.ticket = None
         if (request.identity == self.identity and self.permitted and not self.cloud_warning
-                and (not result or result.status in ("connection", "timeout", "incomplete"))):
+                and (not result or result.status in ("connection", "timeout", "incomplete", "invalid", "disabled"))):
             self.cloud_warning = True
             self.app._dictation_notice("MyWhisper", "השכתוב לא הושלם. הקטע נשאר בתמלול המקומי.")
         if request.identity == self.identity and self.permitted and result:
             if result.status in ("quota", "ineligible", "authorization", "unsupported"):
+                self.cloud_warning = True
                 self.app.chatgpt.error = result.status
                 self.app._set_chatgpt_enabled(False)
                 self.sync_mode()
@@ -411,6 +475,8 @@ class LiveSession(QObject):
                     return
                 self.rendered = values
                 self._render()
+            else:
+                self.cloud_warning = True
         if not self.active:
             return
         if self.waiting:
@@ -419,12 +485,13 @@ class LiveSession(QObject):
         self._settle()
 
     def _settle(self):
-        if self.final and self.draft.deadline is not None:
+        if not self.active or not self.final:
             return
-        if self.final and self.ticket:
-            if not self.background:
+        if self.ticket:
+            if not self.background and not self.polishing:
+                self.polishing = True
                 self.app.ui.set_overlay_state("polishing")
-        elif self.final and self.active:
+        elif self.draft.deadline is None:
             self._finish()
 
     def _finish(self):
@@ -439,7 +506,8 @@ class LiveSession(QObject):
         try:
             self._save_result(text)
         finally:
-            self.app._finish_transcription()
+            if not self.retired:
+                self.app._finish_transcription()
 
     def _save_result(self, text):
         if text:
@@ -469,7 +537,7 @@ class LiveSession(QObject):
                 self.app.ui.feedback("history")
                 self.app._dictation_notice("MyWhisper", "התמלול זמין בהיסטוריה. הלוח לא השתנה.")
             else:
-                self.app.ui.feedback("done")
+                self.app.ui.feedback("local" if self.cloud_warning else "done")
         elif not self.background:
             self.app.ui.feedback("empty")
             self.app._dictation_notice("MyWhisper", "לא זוהה דיבור")

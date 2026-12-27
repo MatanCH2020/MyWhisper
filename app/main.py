@@ -6,7 +6,6 @@ preview. The optional classic mode uses one guarded paste at the end.
 """
 import ctypes
 import enum
-import os
 from platform_support import IS_MAC
 if not IS_MAC:
     import updater
@@ -193,6 +192,7 @@ class Mywishper(QObject):
         self.ui.set_clip_paused = self._set_clip_paused
         self.ui.clear_clips = self._clear_clips
         self._live = None
+        self._finishing_live = None
         self.ui.clip_count = lambda: len(clips.load())
         self.ui.open_clips = lambda: self.show_clips(toggle=False)
         self.ui.copy_to_clipboard = lambda text: self._use_clip({"kind": "text", "text": text})
@@ -597,7 +597,8 @@ class Mywishper(QObject):
             from PySide6.QtGui import QDesktopServices
             url = getattr(self, "_mac_update_url", None)
             return bool(url and QDesktopServices.openUrl(QUrl(url)))
-        if self._updating or self._state != State.IDLE or self._loading:
+        if (self._updating or self._state != State.IDLE or self._loading
+                or getattr(self, "_finishing_live", None)):
             return False
         self._updating = True
         root = Path(__file__).resolve().parent.parent
@@ -645,8 +646,13 @@ class Mywishper(QObject):
         self._mark_used()
         with self._lock:
             if self._state == State.TRANSCRIBING:
-                self.ui.feedback("busy")
-                return
+                previous = getattr(self, "_live", None)
+                if IS_MAC or not previous or not previous.start_next():
+                    self.ui.feedback("busy")
+                    return
+                self._state = State.IDLE
+                if self._sync_fullscreen():
+                    return
             if not self.transcriber.is_loaded():
                 if not self._model_ever_ready:
                     self._start_load_async()
@@ -1071,7 +1077,7 @@ class Mywishper(QObject):
         """On the GUI thread every few seconds: free the model when the app has
         been idle or a fullscreen game/video is in the foreground."""
         paused = self._sync_fullscreen()
-        if (self._state != State.IDLE or self._loading
+        if (self._state != State.IDLE or self._loading or getattr(self, "_finishing_live", None)
                 or not self.transcriber.is_loaded()):
             return
         if paused:
@@ -1128,7 +1134,7 @@ class Mywishper(QObject):
 
     def quit(self):
         # Let an in-flight transcription finish and paste before tearing down Qt.
-        if self._state == State.TRANSCRIBING or self._loading:
+        if self._state == State.TRANSCRIBING or self._loading or getattr(self, "_finishing_live", None):
             self.tray.notify("MyWhisper", "יש להמתין לסיום הפעולה לפני יציאה או עדכון.")
             return
         self._closing = True
