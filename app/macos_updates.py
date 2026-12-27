@@ -4,7 +4,7 @@ import re
 import urllib.request
 import ssl
 import certifi
-from packaging.version import Version, InvalidVersion
+from packaging.version import Version
 
 BASE = "https://github.com/MatanCH2020/MyWhisper"
 

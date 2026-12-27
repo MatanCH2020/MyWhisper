@@ -12,13 +12,11 @@ Unknown-word detection uses the wordfreq Hebrew lexicon (offline). If wordfreq i
 not installed the feature degrades gracefully: nothing is flagged.
 """
 import difflib
-import json
 import logging
 import re
 import threading
 from functools import lru_cache
-from pathlib import Path
-from platform_support import data_dir, log_dir
+from platform_support import data_dir
 
 from safe_json import atomic_save, read_json
 

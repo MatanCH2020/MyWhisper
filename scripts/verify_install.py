@@ -13,5 +13,7 @@ import main
 import theme
 from ui import ChangelogDialog
 
+assert callable(main.Mywishper)
+
 assert ChangelogDialog(None, theme.LIGHT)._parse_versions()
 print("Installation imports and Qt smoke check passed")

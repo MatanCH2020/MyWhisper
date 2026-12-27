@@ -3,7 +3,6 @@ import asyncio
 import json
 import time
 import unittest
-from unittest.mock import Mock, patch
 
 from tests.test_chatgpt import connected, completed, MemoryStore
 from chatgpt_auth import ChatGPTAuth, REQUIRED_SCOPES
@@ -12,7 +11,7 @@ from text_editor import TextEditor
 import httpx
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest, QSignalSpy
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 from mode_controls import ModeSelector
 
 qapp = QApplication.instance() or QApplication([])

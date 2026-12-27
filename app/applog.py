@@ -8,8 +8,7 @@ when stdout exists, mirrors to the console with UTF-8 reconfiguration.
 import logging
 import sys
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
-from platform_support import data_dir, log_dir
+from platform_support import log_dir
 
 LOG_PATH = log_dir() / "mywhisper.log"
 

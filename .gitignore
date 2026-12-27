@@ -2,6 +2,10 @@
 .venv/
 
 # Python caches
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
 __pycache__/
 *.pyc
 *.pyo

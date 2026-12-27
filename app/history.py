@@ -6,13 +6,11 @@ dialog is open. Every read-modify-write cycle holds a module lock — add() runs
 on the transcription worker thread while update()/delete() run on the Qt
 thread, and unlocked cycles could silently drop entries.
 """
-import json
 import logging
 import threading
 import uuid
 from datetime import datetime
-from pathlib import Path
-from platform_support import data_dir, log_dir
+from platform_support import data_dir
 
 from safe_json import atomic_save, read_json
 

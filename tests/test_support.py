@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
 import urllib.error
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

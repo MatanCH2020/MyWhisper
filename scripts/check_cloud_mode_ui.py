@@ -11,10 +11,10 @@ import sys
 
 os.environ.pop("QT_QPA_PLATFORM", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 from overlay import Overlay
-from delivery import DestinationGuard, foreground_window
+from delivery import DestinationGuard
 from paste import paste_text
 
 app = QApplication([])

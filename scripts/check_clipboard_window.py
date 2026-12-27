@@ -15,7 +15,6 @@ from types import SimpleNamespace
 os.environ.pop("QT_QPA_PLATFORM", None)
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QCursor, QColor, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel
 

@@ -1,9 +1,8 @@
 """Native pasteboard snapshots; inspect privacy markers before any payload read."""
-import time
 import AppKit
 import Quartz
 from PySide6.QtCore import QObject, Signal, QTimer, QMimeData, QUrl, QBuffer, QByteArray, QIODevice
-from PySide6.QtGui import QImage, QImageReader
+from PySide6.QtGui import QImageReader
 
 from macos_dispatch import on_main
 from macos_system import accessibility_allowed

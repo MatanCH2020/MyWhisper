@@ -4,7 +4,6 @@ import shutil
 import os
 import stat
 import subprocess
-import sys
 import tempfile
 import venv
 

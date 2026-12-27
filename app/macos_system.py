@@ -3,14 +3,12 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import plistlib
-import subprocess
 import sys
 import threading
 
 import ApplicationServices as AX
 import AppKit
 import CoreFoundation as CF
-from PySide6.QtCore import QTimer
 
 from macos_dispatch import on_main
 from platform_support import BUNDLE_ID, data_dir

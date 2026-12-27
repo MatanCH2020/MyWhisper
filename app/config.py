@@ -1,9 +1,7 @@
 """Load and access Mywishper configuration from config.json."""
-import json
 import logging
 import math
-from pathlib import Path
-from platform_support import data_dir, log_dir
+from platform_support import data_dir
 
 from platform_support import IS_MAC, defaults as platform_defaults
 

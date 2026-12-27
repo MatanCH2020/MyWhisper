@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QGuiApplication, QImage, QLinearGradient,
                            QPainter, QRadialGradient)
 from make_icon import draw as draw_icon
@@ -26,7 +26,7 @@ def _font(size, weight=QFont.Bold):
 
 
 def main():
-    app = QGuiApplication(sys.argv)
+    _app = QGuiApplication(sys.argv)  # Keep Qt alive while the image is painted.
     img = QImage(W, H, QImage.Format_ARGB32)
     p = QPainter(img)
     p.setRenderHint(QPainter.Antialiasing)

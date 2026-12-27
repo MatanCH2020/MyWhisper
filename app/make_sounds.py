@@ -4,7 +4,6 @@ Run once (already done during setup); re-run to regenerate. Uses av (PyAV),
 which ships with faster-whisper, so no extra dependency is needed.
 """
 import io
-import sys
 import urllib.request
 import wave
 from pathlib import Path

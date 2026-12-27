@@ -2,7 +2,7 @@
 drop shadow and native edge-resize, a branded title bar, a side nav rail, an
 iOS-style toggle switch, and a card frame.
 """
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel, QPushButton,

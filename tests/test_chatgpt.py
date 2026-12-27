@@ -900,7 +900,7 @@ class PipelineTests(unittest.TestCase):
         with patch.object(main, "foreground_is_fullscreen", return_value=False), \
              patch.object(main.corrections, "bias_terms", return_value=""), \
              patch.object(main.corrections, "english_terms", return_value=[]), \
-             patch.object(main.corrections, "apply", return_value=local) as correction, \
+             patch.object(main.corrections, "apply", return_value=local), \
              patch.object(main.clips, "add_text", return_value={}), \
              patch.object(main.history, "add") as saved, \
              patch.object(main, "paste_text", return_value=paste_result) as paste, \
@@ -937,7 +937,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_intervening_copy_does_not_signal_success(self):
         app, saved, paste = self.run_pipeline(EditResult("clean", "edited"),
-                                                   paste_result=main.CLIPBOARD_CHANGED)
+                                              paste_result=main.CLIPBOARD_CHANGED)
         saved.assert_called_once()
         paste.assert_called_once()
         app.ui.feedback.assert_called_once_with("history")

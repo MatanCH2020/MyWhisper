@@ -28,6 +28,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\.venv\Scripts\python -m pip check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check Python imports and errors outside the app environment
+        run: |
+          python -m pip install ruff==0.17.8
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m ruff check app scripts tests
       - name: Verify clean installation without downloading a model
         run: .\.venv\Scripts\python scripts\verify_install.py
       - name: Regression tests
