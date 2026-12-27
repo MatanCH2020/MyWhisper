@@ -3,8 +3,8 @@
 The correction history in `history.py` remains independent for editing/learning.
 The dictation worker explicitly adds final logical text here before delivery.
 
-Text is deliberately **uncapped in count** — thousands of entries cost a couple
-of MB and the whole point is a long, searchable history. What *is* capped:
+New text passes a local credential screen. History has a high safety limit
+(`MAX_ENTRIES`) that protects pinned entries. Separate limits apply to:
 
 * the size of a single entry (`MAX_TEXT_CHARS`) — one copied log file would
   otherwise bloat the store and slow every load;
@@ -13,7 +13,6 @@ of MB and the whole point is a long, searchable history. What *is* capped:
 Re-copying something already in the store moves it back to the top instead of
 adding a duplicate, so the list stays useful rather than repetitive.
 """
-import json
 import hashlib
 import re
 import logging
@@ -21,7 +20,8 @@ import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
-from platform_support import data_dir, log_dir
+from platform_support import data_dir
+from clipboard_privacy import contains_secret
 
 from safe_json import atomic_save, read_json, report_error
 
@@ -42,17 +42,60 @@ MAX_ENTRIES = 50_000
 _lock = threading.Lock()
 
 
-def _read():
-    return read_json(CLIPS_PATH, [], lambda items: isinstance(items, list) and all(
+# Access under _lock only. None distinguishes a failed read from a valid empty index.
+_cache_key = None
+_cache_entries = None
+_hidden_ids = set()
+
+
+def _signature():
+    try:
+        stat = CLIPS_PATH.stat()
+        return CLIPS_PATH.absolute(), stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
+
+
+def _index():
+    global _cache_key, _cache_entries
+    key = _signature()
+    if key is not None and key == _cache_key:
+        return _cache_entries
+    items = read_json(CLIPS_PATH, None, lambda items: isinstance(items, list) and all(
         isinstance(e, dict) and isinstance(e.get("id"), str)
         and isinstance(e.get("time", ""), str)
         and e.get("kind") in ("text", "image")
         and isinstance(e.get("text" if e.get("kind") == "text" else "path"), str)
         for e in items))
+    # Screen legacy files once per external change, never rewrite them on read.
+    # All insertion paths below screen new text before any persistence.
+    hidden = {e["id"] for e in items or () if e["kind"] == "text" and contains_secret(e["text"])}
+    _hidden_ids.clear()
+    _hidden_ids.update(hidden)
+    _cache_key = key if items is not None else None
+    _cache_entries = items
+    return items
+
+
+def _read():
+    # Callers edit individual records before committing or return them to UI code.
+    return [entry.copy() for entry in _index() or ()]
+
+
+def count():
+    with _lock:
+        return len(_index() or ()) - len(_hidden_ids)
 
 
 def _write(entries):
-    return atomic_save(CLIPS_PATH, entries)
+    global _cache_key, _cache_entries
+    if not atomic_save(CLIPS_PATH, entries):
+        return False
+    if _hidden_ids:
+        _hidden_ids.intersection_update(e['id'] for e in entries)
+    _cache_key = _signature()
+    _cache_entries = [entry.copy() for entry in entries]
+    return True
 
 
 def _commit_bounded(entries):
@@ -87,9 +130,9 @@ def _now() -> str:
 
 
 def load():
-    """All clips, newest first. Each: {'id','time','kind','text'|'path'}."""
+    """Visible clips, newest first. Each: {'id','time','kind','text'|'path'}."""
     with _lock:
-        return _read()
+        return [e.copy() for e in _index() or () if e["id"] not in _hidden_ids]
 
 
 def import_transcriptions(items):
@@ -98,8 +141,11 @@ def import_transcriptions(items):
         entries = _read()
         seen = {e.get("text") for e in entries if e.get("kind") == "text"}
         for item in items:
+            if item.get("partial") is True:
+                continue  # Keep the labeled recovery only in transcription history.
             text = item.get("text", "")
-            if not text.strip() or len(text) > MAX_TEXT_CHARS or text in seen:
+            if (not text.strip() or len(text) > MAX_TEXT_CHARS or text in seen
+                    or contains_secret(text)):
                 continue
             entries.append({"id": _new_id(), "time": item.get("time", ""),
                             "kind": "text", "text": text})
@@ -111,14 +157,17 @@ def import_transcriptions(items):
 def add_text(text: str):
     """Store a copied string. Returns the entry, or None if it was skipped.
 
-    Skips blanks and anything over MAX_TEXT_CHARS. An exact repeat is moved to
-    the top (with a refreshed timestamp) rather than duplicated.
+    Screen new text before reading the store, including for duplicate copies.
+    An exact repeat is moved to the top with a refreshed timestamp.
     """
     if not text or not text.strip():
         return None
     if len(text) > MAX_TEXT_CHARS:
         log.info("Clip skipped: %d chars exceeds the %d cap.",
                  len(text), MAX_TEXT_CHARS)
+        return None
+    if contains_secret(text):
+        log.info("Clip skipped: text resembles a credential.")
         return None
     with _lock:
         entries = _read()
@@ -195,8 +244,8 @@ def _remove_file(path):
 def delete(clip_id: str):
     """Remove one clip. Returns (entry, index) for undo, or None if absent.
 
-    An image's file is left on disk so the entry can be restored; clear() and
-    the image cap are what actually delete files.
+    An image's file is left on disk so the entry can be restored; unrestored images
+    are removed when clearing the clipboard history.
     """
     with _lock:
         entries = _read()
@@ -210,6 +259,8 @@ def delete(clip_id: str):
 def restore(entry: dict, index: int):
     """Re-insert a deleted clip at its old position (undo of delete())."""
     if not isinstance(entry, dict) or not entry.get("id"):
+        return
+    if entry.get("kind") == "text" and contains_secret(entry.get("text", "")):
         return
     with _lock:
         entries = _read()

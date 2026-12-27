@@ -70,6 +70,7 @@ import sounds
 import safe_json
 import theme
 from config import load_config, save_config
+from delivery import CLIPBOARD_CHANGED
 from live_session import LiveSession, clipboard_generation, clipped_edit
 from live_field import SecureInput
 from live_privacy import screen
@@ -193,7 +194,7 @@ class Mywishper(QObject):
         self.ui.clear_clips = self._clear_clips
         self._live = None
         self._finishing_live = None
-        self.ui.clip_count = lambda: len(clips.load())
+        self.ui.clip_count = clips.count
         self.ui.open_clips = lambda: self.show_clips(toggle=False)
         self.ui.copy_to_clipboard = lambda text: self._use_clip({"kind": "text", "text": text})
         self.ui.set_hotkey = self._set_hotkey            # live hotkey editor
@@ -509,19 +510,21 @@ class Mywishper(QObject):
     def _use_clip(self, entry):
         """Put a chosen clip back on the clipboard for the user to paste."""
         cb = QApplication.clipboard()
-        # Our own write — don't let the watcher re-record it as a fresh copy.
-        if self.clipwatch:
-            self.clipwatch.suppress(2.0)
+        def write(action):
+            if self.clipwatch:
+                self.clipwatch.write_qt(action)
+            else:
+                action()
         try:
             if entry.get("kind") == "image":
                 img = QImage(entry.get("path", ""))
                 if img.isNull():
                     log.warning("Clip image missing: %s", entry.get("path"))
                     return False
-                cb.setImage(img)
+                write(lambda: cb.setImage(img))
                 return cb.image() == img
             else:
-                cb.setText(entry.get("text", ""))
+                write(lambda: cb.setText(entry.get("text", "")))
                 return cb.text() == entry.get("text", "")
         except Exception:
             log.exception("Failed to put a clip on the clipboard")
@@ -902,20 +905,26 @@ class Mywishper(QObject):
                 out = logical
                 if self.config.get("bidi_isolate", True):
                     out = corrections.format_bidi(logical)  # keep English LTR in RTL
-                # paste_text writes to the clipboard (and restores it after), so
-                # mute the watcher: the logical text was saved explicitly above.
+                paste_options = {}
                 if self.clipwatch:
-                    self.clipwatch.suppress(
-                        2.0 + float(self.config.get("clipboard_restore_delay", 0.5)))
+                    if IS_MAC:
+                        self.clipwatch.suppress(
+                            2.0 + float(self.config.get("clipboard_restore_delay", 0.5)))
+                    else:
+                        paste_options["on_clipboard_write"] = self.clipwatch.record_own_sequence
                 delivered = paste_text(out, self.config.get("restore_clipboard", True),
                            self.config.get("clipboard_restore_delay", 0.5),
-                           destination_check=destination_check)
-                if delivered is False:
-                    self._dictation_notice("MyWhisper — הטקסט מוכן", "החלון הפעיל השתנה. הטקסט ממתין בהיסטוריה.")
-                    log.info("Transcription saved; destination changed before paste")
+                           destination_check=destination_check, **paste_options)
+                if delivered is not True:
+                    reason = ("תוכן הלוח השתנה." if delivered is CLIPBOARD_CHANGED
+                              else "לא ניתן לוודא שהחלון הפעיל נשאר זהה.")
+                    hint = ("התמלול ממתין בהיסטוריה." if saved is True
+                            else "לא ניתן לאמת את שמירת התמלול.")
+                    self._dictation_notice("MyWhisper — הטקסט לא הודבק", reason + " " + hint)
+                    log.info("Automatic paste withheld. History confirmed: %s", saved is True)
                 else:
                     outcome = "save_error" if saved is False else "done"
-                    log.info("Transcription delivered (%d characters)", len(logical))
+                    log.info("Paste shortcut attempted (%d characters)", len(logical))
             else:
                 log.info("(empty transcription)")
                 if not getattr(self, "_fullscreen_paused", False):

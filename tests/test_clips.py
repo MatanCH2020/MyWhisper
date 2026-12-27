@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
@@ -66,6 +67,31 @@ class ClipsTestCase(unittest.TestCase):
     def _fake_png(self, path):
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + path.stem.encode())
         return True
+
+    def test_cache_tracks_edits_external_replace_and_failed_save(self):
+        text = clips.add_text("first")
+        with patch.object(clips, "read_json", wraps=clips.read_json) as read:
+            self.assertEqual(clips.count(), 1)
+            clips.load()[0]["text"] = "caller mutation"
+            self.assertEqual(clips.load()[0]["text"], "first")
+            image = clips.add_image(self._fake_png)
+            self.assertEqual(clips.count(), 2)
+            deleted = clips.delete(image["id"])
+            self.assertEqual(clips.load(), [text])
+            clips.restore(*deleted)
+            self.assertEqual(clips.load()[0], image)
+            with patch.object(clips, "atomic_save", return_value=False):
+                self.assertFalse(clips.set_pinned(image["id"], True))
+            self.assertNotIn("pinned", clips.load()[0])
+            clips.set_pinned(image["id"], True)
+            self.assertTrue(clips.load()[0]["pinned"])
+            clips.clear()
+            self.assertEqual(clips.count(), 0)
+            read.assert_not_called()
+            clips.CLIPS_PATH.write_text('[{"id":"x","kind":"text","text":"external"}]')
+            self.assertEqual(clips.count(), 1)
+            self.assertEqual(clips.load()[0]["text"], "external")
+            read.assert_called_once()
 
     def test_add_image_stores_a_file(self):
         e = clips.add_image(self._fake_png)

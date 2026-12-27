@@ -888,7 +888,7 @@ class CloudSettingsTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
-    def run_pipeline(self, edited, destination=True, enabled=True, local='local'):
+    def run_pipeline(self, edited, destination=True, enabled=True, local="local", paste_result=True):
         app = main.Mywishper.__new__(main.Mywishper)
         QObject.__init__(app)
         app.config = {"chatgpt_enabled": enabled, "chatgpt_model": "gpt-6-luna", "bidi_isolate": False}
@@ -903,7 +903,7 @@ class PipelineTests(unittest.TestCase):
              patch.object(main.corrections, "apply", return_value=local) as correction, \
              patch.object(main.clips, "add_text", return_value={}), \
              patch.object(main.history, "add") as saved, \
-             patch.object(main, "paste_text") as paste, \
+             patch.object(main, "paste_text", return_value=paste_result) as paste, \
              patch.object(main, "same_destination", return_value=destination):
             app._worker([0], 123)
         return app, saved, paste
@@ -933,6 +933,14 @@ class PipelineTests(unittest.TestCase):
         app, saved, paste = self.run_pipeline(EditResult("clean", "edited"), destination=False)
         saved.assert_called_once()
         paste.assert_not_called()
+        app.tray.notify.assert_called_once()
+
+    def test_intervening_copy_does_not_signal_success(self):
+        app, saved, paste = self.run_pipeline(EditResult("clean", "edited"),
+                                                   paste_result=main.CLIPBOARD_CHANGED)
+        saved.assert_called_once()
+        paste.assert_called_once()
+        app.ui.feedback.assert_called_once_with("history")
         app.tray.notify.assert_called_once()
 
     def test_disabled_does_not_call_editor_and_history_remains_compatible(self):

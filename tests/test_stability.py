@@ -253,6 +253,100 @@ class LifecycleTest(unittest.TestCase):
 
 
 class PasteTest(unittest.TestCase):
+    def test_windows_finishes_text_formats_on_close_before_paste(self):
+        for conflict in (None, "other_owner", "during_owner_check", "unavailable"):
+            with self.subTest(conflict=conflict):
+                generation = 5
+                seen = []
+
+                def replace(formats):
+                    nonlocal generation
+                    generation += 2
+
+                def close():
+                    nonlocal generation
+                    generation = 0 if conflict == "unavailable" else generation + 3
+                    return True
+
+                def owner():
+                    nonlocal generation
+                    if conflict == "during_owner_check":
+                        generation += 1
+                    return 456 if conflict == "other_owner" else 123
+
+                with patch.object(winclipboard, "_create", return_value=123), \
+                     patch.object(winclipboard, "_destroy"), \
+                     patch.object(winclipboard, "_open", return_value=True), \
+                     patch.object(winclipboard, "_close", side_effect=close), \
+                     patch.object(winclipboard, "_owner", side_effect=owner), \
+                     patch.object(winclipboard, "_sequence", side_effect=lambda: generation), \
+                     patch.object(winclipboard.WindowsClipboard, "_snapshot", return_value=[]), \
+                     patch.object(winclipboard.WindowsClipboard, "_replace", side_effect=replace) as write, \
+                     patch.object(paste, "_key") as key, patch.object(paste.time, "sleep"):
+                    result = paste.paste_text("תמלול Windows", on_clipboard_write=seen.append)
+
+                if conflict is None:
+                    self.assertIs(result, True)
+                    key.assert_any_call(paste._VK_V)
+                    self.assertEqual(seen, [7, 10, 12, 15])
+                    self.assertEqual(write.call_count, 2)
+                else:
+                    self.assertIs(result, paste.CLIPBOARD_CHANGED)
+                    key.assert_not_called()
+                    self.assertEqual(seen, [7])
+                    self.assertEqual(write.call_count, 1)
+
+    def test_paste_and_restore_publish_generations_inside_clipboard_lock(self):
+        from contextlib import contextmanager
+        inside, seen = [], []
+        sequence = 8
+        @contextmanager
+        def opened():
+            inside.append(True)
+            try:
+                yield
+            finally:
+                inside.pop()
+        def replace(formats):
+            nonlocal sequence
+            self.assertTrue(inside)
+            sequence += 1
+        def record(generation):
+            self.assertTrue(inside)
+            seen.append(generation)
+        with patch.object(winclipboard.WindowsClipboard, "__enter__", lambda obj: obj), \
+             patch.object(winclipboard.WindowsClipboard, "__exit__", lambda *args: None), \
+             patch.object(winclipboard.WindowsClipboard, "opened", side_effect=opened), \
+             patch.object(winclipboard.WindowsClipboard, "_snapshot", return_value=[(13, b"old")]), \
+             patch.object(winclipboard.WindowsClipboard, "_replace", side_effect=replace), \
+             patch.object(winclipboard, "_sequence", side_effect=lambda: sequence), \
+             patch.object(paste, "_key"), patch.object(paste.time, "sleep"):
+            self.assertTrue(paste.paste_text("fixture", on_clipboard_write=record))
+        self.assertEqual(seen, [9, 10])
+
+    def test_rollback_generations_are_tracked_and_unrelated_copy_is_not(self):
+        from contextlib import nullcontext
+        seen = []
+        clipboard = winclipboard.WindowsClipboard(on_write=seen.append)
+        clipboard.opened = nullcontext
+        clipboard._snapshot = MagicMock(return_value=[(13, b"old")])
+        clipboard._replace = MagicMock(side_effect=[OSError("partial write"), None])
+        with patch.object(winclipboard, "_sequence", side_effect=[1, 2, 2, 3, 4]):
+            with self.assertRaises(OSError):
+                clipboard.write_text("fixture")
+            self.assertFalse(clipboard.restore([], 3))
+        self.assertEqual(seen, [2, 3])
+
+    def test_sequence_check_accepts_only_matching_nonzero_values(self):
+        clipboard = winclipboard.WindowsClipboard()
+        with patch.object(winclipboard, "_sequence", return_value=10) as current:
+            self.assertFalse(clipboard.matches_sequence(0))
+            current.assert_not_called()
+            self.assertTrue(clipboard.matches_sequence(10))
+            self.assertFalse(clipboard.matches_sequence(11))
+            current.return_value = 0
+            self.assertFalse(clipboard.matches_sequence(10))
+
     def test_native_restore_checks_sequence_inside_clipboard_lock(self):
         clipboard = winclipboard.WindowsClipboard()
         inside = []
@@ -282,6 +376,11 @@ class PasteTest(unittest.TestCase):
             clipboard = MagicMock()
             clipboard.write_text.return_value = (snapshot, 10)
             state = {"sequence": 10, "value": "dictation"}
+            clipboard.matches_sequence.side_effect = lambda sequence: state["sequence"] == sequence
+            delivered = []
+            def key(vk, up=False):
+                if vk == paste._VK_V and not up:
+                    delivered.append(state["value"])
             def restore(before, sequence):
                 if sequence != state["sequence"]:
                     return False
@@ -291,15 +390,45 @@ class PasteTest(unittest.TestCase):
             def sleep(delay):
                 if delay >= 0.1 and user_copy:
                     state.update(sequence=11, value="new copy")
-            with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key"), patch.object(paste.time, "sleep", side_effect=sleep):
+            with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key", side_effect=key), patch.object(paste.time, "sleep", side_effect=sleep):
                 factory.return_value.__enter__.return_value = clipboard
                 paste.paste_text("dictation", True)
+            self.assertEqual(delivered, ["dictation"])
             self.assertEqual(state["value"], "new copy" if user_copy else snapshot)
+
+    def test_copy_before_injection_aborts_and_preserves_new_copy(self):
+        for preserve in (True, False):
+            for current in (11, 0):
+                with self.subTest(preserve=preserve, sequence=current):
+                    clipboard = MagicMock()
+                    state = {"sequence": 9, "value": "A"}
+                    def write(text, preserve):
+                        snapshot = state["value"] if preserve else None
+                        state.update(sequence=10, value=text)
+                        return snapshot, 10
+                    def still_current(sequence):
+                        return bool(sequence and state["sequence"] == sequence)
+                    def restore(snapshot, sequence):
+                        if still_current(sequence):
+                            state["value"] = snapshot
+                    def sleep(delay):
+                        if delay == 0.05:
+                            state.update(sequence=current, value="C")
+                    clipboard.write_text.side_effect = write
+                    clipboard.matches_sequence.side_effect = still_current
+                    clipboard.restore.side_effect = restore
+                    with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key") as key, patch.object(paste.time, "sleep", side_effect=sleep):
+                        factory.return_value.__enter__.return_value = clipboard
+                        result = paste.paste_text("B", preserve, destination_check=lambda: True)
+                        self.assertIs(result, paste.CLIPBOARD_CHANGED)
+                        key.assert_not_called()
+                    self.assertEqual(state["value"], "C")
 
     def test_no_restore_when_disabled(self):
         with patch.object(paste, "WindowsClipboard") as factory, patch.object(paste, "_key"), patch.object(paste.time, "sleep"):
             clipboard = factory.return_value.__enter__.return_value
             clipboard.write_text.return_value = (None, 10)
+            clipboard.matches_sequence.return_value = True
             paste.paste_text("dictation", False)
             clipboard.restore.assert_not_called()
 

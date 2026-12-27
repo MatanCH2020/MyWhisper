@@ -8,6 +8,7 @@ https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getclipboardseq
 import ctypes as c
 from ctypes import wintypes as w
 from contextlib import contextmanager
+import threading
 import time
 
 
@@ -24,6 +25,7 @@ _create = _bind(u, "CreateWindowExW", w.HWND,
 _destroy = _bind(u, "DestroyWindow", w.BOOL, [w.HWND])
 _open = _bind(u, "OpenClipboard", w.BOOL, [w.HWND])
 _close = _bind(u, "CloseClipboard", w.BOOL, [])
+_owner = _bind(u, "GetClipboardOwner", w.HWND, [])
 _empty = _bind(u, "EmptyClipboard", w.BOOL, [])
 _enum = _bind(u, "EnumClipboardFormats", w.UINT, [w.UINT])
 _get = _bind(u, "GetClipboardData", w.HANDLE, [w.UINT])
@@ -42,7 +44,22 @@ _REGISTERED = {"html format", "rich text format", "png",
                "org.nspasteboard.concealedtype"}
 
 
+# A Qt clipboard notification can arrive as soon as CloseClipboard returns.
+# Let the worker publish the final generation before the watcher checks it.
+_publication_lock = threading.Lock()
+
+
+def current_sequence():
+    """Return the Windows clipboard generation without opening or reading it."""
+    with _publication_lock:
+        return _sequence()
+
+
 class WindowsClipboard:
+    def __init__(self, on_write=None):
+        self._on_write = on_write
+        self._written_sequence = None
+
     def __enter__(self):
         self.hwnd = _create(0, "STATIC", None, 0, 0, 0, 0, 0, None, None, None, None)
         if not self.hwnd:
@@ -60,10 +77,30 @@ class WindowsClipboard:
             time.sleep(0.01)
         else:
             raise OSError("Clipboard is busy")
+        self._written_sequence = None
         try:
             yield
         finally:
-            _close()
+            with _publication_lock:
+                if not _close():
+                    raise c.WinError(c.get_last_error())
+                self._finish_write()
+
+    def _finish_write(self):
+        # Windows can synthesize additional text formats at CloseClipboard.
+        # Accept a new generation only while our transaction window still
+        # owns it. A copy racing the owner query must never become ours.
+        if not self._written_sequence:
+            return
+        final = _sequence()
+        if final == self._written_sequence:
+            return
+        if not final or _owner() != self.hwnd or _sequence() != final:
+            self._written_sequence = 0
+            return
+        self._written_sequence = final
+        if self._on_write:
+            self._on_write(final)
 
     def _snapshot(self):
         result, fmt, total = [], 0, 0
@@ -121,20 +158,34 @@ class WindowsClipboard:
                 if h:
                     _free(h)
 
+    def _replace_tracked(self, formats):
+        # Publish the generation while OpenClipboard still excludes new copies.
+        # Include partial failures and rollback, never an unchanged generation.
+        prior = _sequence() if self._on_write else None
+        try:
+            self._replace(formats)
+        finally:
+            self._written_sequence = sequence = _sequence()
+            if self._on_write and sequence and sequence != prior:
+                self._on_write(sequence)
+
     def write_text(self, text, preserve=True):
         with self.opened():
             before = self._snapshot() if preserve else None
             try:
-                self._replace([(13, (text + "\0").encode("utf-16-le"))])
+                self._replace_tracked([(13, (text + "\0").encode("utf-16-le"))])
             except Exception:
                 if before is not None:
-                    self._replace(before)
+                    self._replace_tracked(before)
                 raise
-            return before, _sequence()
+        return before, self._written_sequence
+
+    def matches_sequence(self, sequence):
+        return bool(sequence and _sequence() == sequence)
 
     def restore(self, before, sequence):
         with self.opened():
             if not sequence or _sequence() != sequence:
                 return False
-            self._replace(before)
+            self._replace_tracked(before)
             return True
