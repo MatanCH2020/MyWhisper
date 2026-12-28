@@ -27,7 +27,8 @@ clip_images/
 diag*.txt
 
 # Local tooling / scratch
-.claude/
+.claude/*
+!.claude/rules/
 screen*.png
 *_probe.py
 *.tmp
